@@ -10,6 +10,10 @@ const WALK_SPEED = 3.4; // units / s
 const TURN_SPEED = 8;
 
 export const AGENT_DEFS = {
+  director: {
+    name: 'Dana', role: 'Director', zone: "Zone 5 · Director's Corner", badge: 'D', color: 0xfcc419, hair: 0x2b2b2b, accessory: 'beret',
+    workState: 'WORKING', skill: 'yt-pipeline-orchestrator', artifact: 'brief.md', home: 'desk',
+  },
   producer: {
     name: 'Pia', role: 'Producer', zone: 'Zone 1 · Strategy & Script', badge: 'P', color: 0xff8a5b, hair: 0x7a3e1d, accessory: 'glasses',
     workState: 'WORKING', skill: 'yt-script-and-package', artifact: 'script.md',
@@ -77,9 +81,12 @@ export class AgentAvatar {
     this.buildBody();
     this.buildLabels();
 
-    const home = office.spot('breakroom', key);
+    const home = office.spot(this.def.home || 'breakroom', key);
     this.group.position.copy(home.pos);
     this.group.rotation.y = this.targetFace = home.face;
+    this.zone = this.def.home || 'breakroom';
+    this.sitAmount = this.sitTarget = home.sit ? 1 : 0;
+    if (this.def.home) this.currentTask = 'At the Executive Desk';
   }
 
   // ───────────────── geometry ─────────────────
@@ -128,6 +135,10 @@ export class AgentAvatar {
     } else if (accessory === 'headphones') {
       add(new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.025, 6, 20, Math.PI), dark), this.head).position.y = 0.02;
       for (const x of [-0.26, 0.26]) { const cup = add(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.06, 12), dark), this.head); cup.rotation.z = Math.PI / 2; cup.position.set(x, 0, 0); }
+    } else if (accessory === 'beret') {
+      const beret = add(new THREE.Mesh(new THREE.SphereGeometry(0.25, 20, 10), new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9 })), this.head);
+      beret.scale.set(1.12, 0.38, 1.12); beret.position.set(0.04, 0.2, -0.02); beret.rotation.z = -0.22;
+      const stalk = add(new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.05, 6), dark), this.head); stalk.position.set(0.03, 0.3, -0.02);
     } else if (accessory === 'cap') {
       const brim = add(new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.025, 16, 1, false, 0, Math.PI), shirt), this.head);
       brim.position.set(0, 0.13, 0.12); brim.rotation.y = -Math.PI / 2;
@@ -149,7 +160,7 @@ export class AgentAvatar {
     const tagObj = new CSS2DObject(tag); tagObj.position.set(0, 2.1, 0); this.group.add(tagObj);
 
     this.bubbleEl = document.createElement('div');
-    this.bubbleEl.className = 'bubble hidden';
+    this.bubbleEl.className = `bubble ${this.key === 'director' ? 'director ' : ''}hidden`;
     const b = new CSS2DObject(this.bubbleEl); b.position.set(0, 2.5, 0); this.group.add(b);
 
     this.carryEl = document.createElement('div');
@@ -218,7 +229,7 @@ export class AgentAvatar {
   }
 
   goToWork(opts) { this.goTo('desk', STATES[this.def.workState], opts); }
-  goHome(opts) { this.goTo('breakroom', STATES.IDLE, opts); }
+  goHome(opts) { this.goTo(this.def.home || 'breakroom', STATES.IDLE, opts); }
   get isWorking() { return this.state === STATES.WORKING || this.state === STATES.REVIEWING; }
 
   faceToward(v) { this.targetFace = Math.atan2(v.x - this.group.position.x, v.z - this.group.position.z); }

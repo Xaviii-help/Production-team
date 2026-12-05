@@ -41,7 +41,6 @@ export class UIOverlay {
           <b>Event feed</b>
           <select id="filter">
             <option value="all">all</option>
-            <option value="director">🎬 Director</option>
             ${Object.keys(AGENT_DEFS).map((k) => `<option value="${k}">${AGENT_DEFS[k].name} · ${AGENT_DEFS[k].role}</option>`).join('')}
           </select>
           <span class="tokens" id="tokens">tokens in 0 · out 0</span>

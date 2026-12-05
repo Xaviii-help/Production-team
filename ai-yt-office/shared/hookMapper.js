@@ -6,6 +6,8 @@
 //   { event, agent_id, agent_type, tool_name, target_file, summary, timestamp, session_id, tool_use_id, subagent_type, is_error }
 
 export const DESKS = ['producer', 'editor', 'qa-reviewer', 'channel-manager'];
+/** The main Claude session (the `director` agent: `"agent": "director"` in .claude/settings.json). */
+export const ROOT_AGENT = 'director';
 export const DESK_NAMES = { producer: 'Producer', editor: 'Editor', 'qa-reviewer': 'QA Reviewer', 'channel-manager': 'Channel Manager', director: 'Director' };
 export const NEXT_DESK = { producer: 'editor', editor: 'qa-reviewer', 'qa-reviewer': 'channel-manager', 'channel-manager': null };
 export const STAGE_OF = { producer: 'Script & Package', editor: 'Render Draft', 'qa-reviewer': 'QA Screening', 'channel-manager': 'Upload Package' };
@@ -50,13 +52,18 @@ export function summarizeTool(name, input = {}) {
   }
 }
 
-/** Raw hook stdin → slim payload. Drops file contents, tool responses and prompts. */
-export function toSlim(raw = {}) {
+/**
+ * Raw hook stdin → slim payload. Drops file contents, tool responses and prompts.
+ * Root events (main thread: no `agent_id`, even in an `--agent director` session) become
+ * agent_id/agent_type = "director", so the Director's avatar acts on them.
+ */
+export function toSlim(raw = {}, { rootAgent = ROOT_AGENT } = {}) {
   const input = raw.tool_input || {};
+  const isRoot = !raw.agent_id;
   const slim = {
     event: raw.hook_event_name || raw.event || 'Unknown',
-    agent_id: raw.agent_id || null,
-    agent_type: raw.agent_type || null,
+    agent_id: isRoot ? rootAgent : raw.agent_id,
+    agent_type: isRoot ? (raw.agent_type && DESKS.includes(raw.agent_type) ? raw.agent_type : rootAgent) : raw.agent_type || null,
     tool_name: raw.tool_name || null,
     target_file: input.file_path || input.notebook_path || input.path || null,
     summary: raw.tool_name ? summarizeTool(raw.tool_name, input) : '',
@@ -137,7 +144,8 @@ export function mapHook(slim, ctx = createMapperContext()) {
       if (slim.skill) ev.skill = slim.skill;
       if (agent === 'director') {
         if (DISPATCH_TOOLS.has(slim.tool_name)) return [{ ...ev, action: 'dispatch', target: deskOf(slim.subagent_type) }];
-        return [{ ...ev, action: 'director' }];
+        // Director's own work at the Executive Desk: reading the board/reports or updating the plan.
+        return [{ ...ev, action: 'director', activity: RESEARCH_TOOLS.has(slim.tool_name) ? 'research' : slim.tool_name === 'Skill' ? 'skill' : 'work' }];
       }
       if (slim.target_file && WRITE_TOOLS.has(slim.tool_name)) (ctx.files[agent] ||= []).push(slim.target_file);
       let action = 'work';
@@ -154,7 +162,7 @@ export function mapHook(slim, ctx = createMapperContext()) {
 
     case 'Stop':
       ctx.qaLoops = 0; // end of the main turn = end of a pipeline run (interactive sessions keep one server context)
-      return [{ ...base, agent: 'director', kind: 'stop', action: 'turn_end', summary: slim.summary ? `Director: ${slim.summary}` : 'Director finished the turn' }];
+      return [{ ...base, agent: 'director', kind: 'stop', action: 'turn_end', summary: (slim.status || slim.summary) ? `Director: ${slim.status || slim.summary}` : 'Director finished the turn' }];
 
     case 'SessionStart': return [{ ...base, kind: 'session_start', action: 'director', summary: 'Claude session started' }];
     case 'UserPromptSubmit': return [{ ...base, kind: 'prompt', action: 'director', summary: slim.summary || 'New prompt' }];

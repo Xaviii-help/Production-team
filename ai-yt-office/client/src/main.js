@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
-import { buildOffice, AGENT_ORDER } from './officeMap.js';
+import { buildOffice, ALL_AGENTS, AGENT_ORDER } from './officeMap.js';
 import { AgentAvatar, STATES } from './AgentAvatar.js';
 import { SocketClient } from './socketClient.js';
 import { UIOverlay } from './uiOverlay.js';
@@ -58,7 +58,7 @@ for (const [x, z, c, i] of [[0, -6, 0xfff3bf, 10], [-10.8, 7, 0xffc078, 10], [9,
 // ───────────────────────────── office + agents ─────────────────────────────
 const office = buildOffice(scene);
 const agents = {};
-for (const key of AGENT_ORDER) {
+for (const key of ALL_AGENTS) {
   const a = new AgentAvatar(key, office);
   a.onChange = scheduleUI;
   scene.add(a.group);
@@ -121,14 +121,57 @@ controls.addEventListener('start', () => { follow = false; });
 let handoff = null; // { from, artifact, fromHere, to, toHere, timer }
 let tokensSeen = { input: 0, output: 0 };
 const later = (ms, fn) => setTimeout(fn, ms);
+const homeTask = (a) => (a.def.home ? 'At the Executive Desk' : 'Hanging out in the breakroom');
+
+// ── The Director (main session) is embodied: Executive Desk ⇄ War Room whiteboard ──
+const director = () => agents.director;
+let briefingUntil = 0;   // while > now, the Director stays at the whiteboard briefing the team
+let dirReturnTimer = null;
+let running = false;
+/** Director speaks (and the whiteboard flashes when they're standing at it). */
+function dirSay(text, ms = 4500) {
+  const d = director();
+  d.say(text, ms);
+  d.currentTask = text;
+  if (d.zone === 'whiteboard') office.whiteboard.flash();
+}
+/** Walk the Director to the whiteboard and keep them there for `ms`, then back to the Executive Desk. */
+function dirToBoard(ms = 6000, onArrive) {
+  const d = director();
+  clearTimeout(dirReturnTimer);
+  const atBoard = d.zone === 'whiteboard';
+  if (!atBoard) { d.setActivity(null); d.goTo('whiteboard', STATES.MEETING, { onArrive }); } else onArrive?.();
+  dirReturnTimer = later(ms, dirBackToDesk);
+}
+function dirBackToDesk() {
+  const d = director();
+  // stay while briefing, receiving, or while a handoff is still being exchanged at the whiteboard
+  if (d.inMeeting || handoff || Date.now() < briefingUntil) { dirReturnTimer = later(2500, dirBackToDesk); return; }
+  d.goTo('desk', running ? STATES.WORKING : STATES.IDLE);
+}
+/** Kickoff: the Director walks to the whiteboard and briefs the whole team, who then return to the breakroom. */
+function briefTeam(topic) {
+  briefingUntil = Date.now() + 12000; // covers the first dispatch, so the Director assigns the Producer from the board
+  dirSay(`📋 Briefing the team: ${topic}`, 3000);
+  dirToBoard(12500, () => {
+    dirSay(`Kickoff: ${topic}. Pia scripts, Eddie renders, Quinn screens, Chen packages.`, 6500);
+  });
+  for (const key of AGENT_ORDER) {
+    const a = agents[key];
+    if (a.started || a.inMeeting) continue;
+    a.goTo('whiteboard', STATES.MEETING, { onArrive: () => a.faceToward(director().group.position) });
+    later(8500, () => { if (!a.started && !a.inMeeting && a.zone === 'whiteboard') { a.currentTask = 'Briefed — waiting for an assignment'; a.goHome(); } });
+  }
+}
 
 function resetOffice() {
   if (handoff) clearTimeout(handoff.timer);
   handoff = null;
   for (const a of Object.values(agents)) {
     a.inMeeting = false; a.started = false; clearTimeout(a.readyTimer); a.carry(null); a.setActivity(null);
-    a.currentTask = 'Hanging out in the breakroom'; a.goHome();
+    a.currentTask = homeTask(a); a.goHome();
   }
+  clearTimeout(dirReturnTimer); briefingUntil = 0; running = false;
   ui.setRunning(false);
 }
 
@@ -140,12 +183,15 @@ function tryExchange() {
   const { from, to, artifact } = h;
   from.faceToward(to.group.position); to.faceToward(from.group.position);
   from.say(`Here's ${artifact} 👉`, 2600);
-  office.whiteboard.say(`${from.def.name} → ${to.def.name}: ${artifact}`, 3500);
-  later(1100, () => { from.carry(null); to.carry(artifact); to.say('Got it 👍', 2200); });
+  if (to.key !== 'director') dirSay(`✔ ${from.def.name} → ${to.def.name}: ${artifact}`, 3500);
+  later(1100, () => { from.carry(null); to.carry(artifact); to.say(to.key === 'director' ? 'Reviewing… 🧐' : 'Got it 👍', 2200); });
   later(2800, () => {
     from.inMeeting = false; from.currentTask = 'Break time ☕'; from.goHome();
     to.inMeeting = false; to.carry(null);
-    if (to.started) to.goToWork();
+    if (to.key === 'director') { // final handoff: the Director reviews and signs off
+      dirSay(`Signed off ✅ ${artifact} looks good.`, 4000);
+      dirToBoard(5000);
+    } else if (to.started) to.goToWork();
     else { // on deck: wait at the desk for the Director to actually start this subagent
       to.currentTask = 'Ready for the next stage';
       to.goTo('desk', STATES.IDLE, { onArrive: () => to.say('Ready when you are ✋', 2500) });
@@ -157,7 +203,7 @@ function tryExchange() {
 
 /** Walk `a` to the War Room to receive the pending handoff. Returns false if there is nothing to receive. */
 function receive(a) {
-  if (!handoff || handoff.to || handoff.from === a || a.inMeeting || a.isWorking) return false;
+  if (!handoff || handoff.to || handoff.from === a || a.inMeeting || (a.isWorking && a.key !== 'director')) return false;
   const h = handoff;
   h.to = a;
   a.inMeeting = true;
@@ -223,26 +269,29 @@ function handle(e) {
   if (e.kind === 'pipeline') {
     if (e.status === 'started') {
       ui.setRunning(true, e.topic);
-      office.whiteboard.say(`Kickoff: ${e.topic}`, 6000);
+      running = true;
+      briefTeam(e.topic);
     } else if (e.status === 'done') {
       ui.setRunning(false);
+      running = false;
       if (handoff) { clearTimeout(handoff.timer); handoff = null; }
-      office.whiteboard.say('🎉 Video staged! Great work, team.', 7000);
+      clearTimeout(dirReturnTimer);
+      later(600, () => dirSay('🎉 Video staged and signed off. Great work, team!', 7000));
       for (const ag of Object.values(agents)) {
         ag.inMeeting = false; ag.started = false; ag.carry(null); ag.setActivity(null);
         ag.goTo('whiteboard', STATES.MEETING, { onArrive: () => later(300 + Math.random() * 400, () => ag.cheer()) });
       }
-      later(11000, () => Object.values(agents).forEach((ag) => { ag.currentTask = 'Hanging out in the breakroom'; ag.goHome(); }));
+      later(11000, () => Object.values(agents).forEach((ag) => { ag.currentTask = homeTask(ag); ag.goHome(); }));
       if (e.tokens) ui.setTokens(e.tokens, e.cost);
       ui.toast(e.summary, 8000);
     } else if (e.status === 'error' || e.status === 'stopped') {
-      ui.setRunning(false); ui.toast(e.summary, 8000); office.whiteboard.say(`⚠ ${e.summary}`, 6000);
+      ui.setRunning(false); running = false; ui.toast(e.summary, 8000); dirSay(`⚠ ${e.summary}`, 6000);
     } else if (e.status === 'init') ui.toast(e.summary);
     return;
   }
   if (e.kind === 'narration') {
     const ms = Math.min(9000, 2500 + e.summary.length * 40);
-    if (a) { a.say(e.summary, ms); a.currentTask = e.summary; } else office.whiteboard.say(e.summary, ms);
+    if (a) { a.say(e.summary, ms); a.currentTask = e.summary; } else dirSay(e.summary, ms);
     return;
   }
   if (e.kind === 'usage') {
@@ -252,7 +301,7 @@ function handle(e) {
     ui.setTokens(e.tokens);
     return;
   }
-  if (e.kind === 'notification') { office.whiteboard.say(`🔔 ${e.summary}`, 5000); return; }
+  if (e.kind === 'notification') { dirSay(`🔔 ${e.summary}`, 5000); return; }
 
   // ── hook actions ──
   switch (e.action) {
@@ -265,15 +314,18 @@ function handle(e) {
       break;
 
     case 'next_stage':
-      office.whiteboard.say(e.summary, 4500);
+      // The Director reviews every handoff at the whiteboard; the last one (no next desk) is handed to the Director.
+      dirToBoard(9000);
+      dirSay(e.summary, 4500);
       if (e.loop && agents.editor) agents.editor.fixPass = true;
-      if (e.next && agents[e.next]) later(700, () => receive(agents[e.next]));
+      later(700, () => receive(agents[e.next] || director()));
       break;
 
     case 'dispatch': {
       const t = agents[e.target];
       const task = e.summary.replace(/^Assigning [^:]+: /, '');
-      office.whiteboard.say(t ? `Assigning ${t.def.name}: ${task}` : e.summary, 4000);
+      dirToBoard(6000);
+      dirSay(t ? `Assigning ${t.def.name}: ${task}` : e.summary, 4000);
       if (t) {
         t.currentTask = `Assigned: ${task}`;
         // Movement waits for SubagentStart; fall back if a CLI build doesn't emit it.
@@ -282,12 +334,18 @@ function handle(e) {
       break;
     }
 
-    case 'director':
-      office.whiteboard.say(e.summary, 3000);
+    case 'director': {
+      // The Director's own tool calls (plan edits, reading reports): work at the Executive Desk unless briefing/reviewing.
+      const d = director();
+      d.say(e.summary, 3000); d.currentTask = e.summary;
+      if (e.activity && e.activity !== 'skill') d.setActivity(e.activity);
+      const busy = d.inMeeting || Date.now() < briefingUntil || d.zone === 'whiteboard';
+      if (!busy && !d.isWorking && d.state !== STATES.WALKING) d.goTo('desk', STATES.WORKING);
       break;
+    }
 
     case 'turn_end':
-      office.whiteboard.say(e.summary, 3500);
+      dirSay(e.summary.replace(/^Director: /, ''), 3500);
       break;
 
     case 'tool_done':

@@ -13,13 +13,17 @@ const CELL = 0.5;
 const GW = ROOM.w / CELL;
 const GH = ROOM.d / CELL;
 
+/** The four production desks (meeting fan order). The Director is the 5th role with its own Executive Desk. */
 export const AGENT_ORDER = ['producer', 'editor', 'qa-reviewer', 'channel-manager'];
-const AGENT_COLORS = { producer: 0xff8a5b, editor: 0x4dabf7, 'qa-reviewer': 0xb197fc, 'channel-manager': 0x51cf66 };
+export const ALL_AGENTS = ['director', ...AGENT_ORDER];
+const AGENT_COLORS = { director: 0xfcc419, producer: 0xff8a5b, editor: 0x4dabf7, 'qa-reviewer': 0xb197fc, 'channel-manager': 0x51cf66 };
 
 const DESKS = {
   producer: { x: -10, z: -5.5, label: 'STRATEGY & SCRIPT' },
   editor: { x: -3, z: 2.5, label: 'PRODUCTION & RENDER' },
   'channel-manager': { x: 9, z: 4.5, label: 'PUBLISHING & ANALYTICS' },
+  // Zone 5: front of the room, seat facing -z with a straight sightline up the aisle to the War Room whiteboard.
+  director: { x: 3.4, z: 6.7, label: 'EXECUTIVE DESK' },
 };
 const WAR_ROOM = { x: 0, z: -6.3 };
 const BREAKROOM_SPOTS = [[-12.6, 6.1], [-12.6, 8.1], [-10.5, 5.7], [-9.0, 7.2], [-11.4, 8.7], [-8.6, 5.6], [-9.6, 8.6], [-11.9, 5.0]];
@@ -364,6 +368,77 @@ function buildEditor(root, nav) {
 }
 
 // ── Zone 4: Channel Manager — upload terminal + analytics dashboard wall ──
+// ── Zone 5: Director's Corner — wide glass-and-walnut executive desk, dual screens, view of the whiteboard ──
+function buildDirector(root, nav) {
+  const cfg = DESKS.director;
+  const g = new THREE.Group(); g.position.set(cfg.x, 0, cfg.z); root.add(g);
+  const W = 3.4, D = 1.4;
+  const walnut = mat(0x5a3a22, { roughness: 0.5 });
+  const glassTop = new THREE.MeshPhysicalMaterial({ color: 0xbfe3ff, transparent: true, opacity: 0.45, roughness: 0.05, metalness: 0.1, clearcoat: 1 });
+  // walnut pedestals + modesty panel, glass top with a brass edge
+  box(0.7, 0.74, D - 0.1, walnut, -W / 2 + 0.4, 0.37, 0, g);
+  box(0.7, 0.74, D - 0.1, walnut, W / 2 - 0.4, 0.37, 0, g);
+  box(W - 1.5, 0.5, 0.06, walnut, 0, 0.45, -D / 2 + 0.1, g);
+  const top = box(W, 0.05, D, glassTop, 0, 0.78, 0, g); top.castShadow = false;
+  box(W + 0.04, 0.02, 0.04, mat(0xd4a017, { metalness: 0.8, roughness: 0.3 }), 0, 0.8, D / 2, g);
+  box(0.9, 0.03, 0.3, M.frame, 0, 0.82, 0.25, g); // keyboard
+  // executive chair (tall back, gold trim)
+  const chair = new THREE.Group(); chair.position.set(0, 0, 1.15); g.add(chair);
+  box(0.7, 0.1, 0.65, M.chair, 0, 0.5, 0, chair);
+  box(0.7, 1.05, 0.1, M.chair, 0, 1.05, 0.33, chair);
+  box(0.72, 0.05, 0.12, mat(0xd4a017, { metalness: 0.8, roughness: 0.3 }), 0, 1.6, 0.33, chair);
+  box(0.06, 0.45, 0.06, M.metal, 0, 0.23, 0, chair);
+  // dual screens: pipeline overview + the brief
+  const overview = canvasTexture(320, 180, (ctx, w, h, t = 0, on = false) => {
+    ctx.fillStyle = '#0b1020'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#fcc419'; ctx.font = 'bold 18px system-ui'; ctx.fillText('🎬 PIPELINE', 12, 26);
+    const desks = [['P', '#ff8a5b'], ['E', '#4dabf7'], ['QA', '#b197fc'], ['CM', '#51cf66']];
+    desks.forEach(([b, c], i) => {
+      const x = 30 + i * 72, y = 95, lit = on && Math.floor(t * 0.5) % 4 === i;
+      ctx.fillStyle = lit ? c : '#2b3245'; ctx.beginPath(); ctx.arc(x, y, lit ? 22 : 18, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 14px system-ui'; ctx.textAlign = 'center'; ctx.fillText(b, x, y + 5); ctx.textAlign = 'left';
+      if (i < 3) { ctx.fillStyle = '#495057'; ctx.fillRect(x + 22, y - 1, 28, 3); }
+    });
+    ctx.fillStyle = on ? '#51cf66' : '#495057'; ctx.font = '14px ui-monospace, monospace';
+    ctx.fillText(on ? 'task_plan.md · live' : 'standing by', 12, h - 16);
+  });
+  const brief = canvasTexture(320, 180, (ctx, w, h, t = 0, on = false) => {
+    ctx.fillStyle = on ? '#fffdf5' : '#1b1f27'; ctx.fillRect(0, 0, w, h);
+    if (!on) return;
+    ctx.fillStyle = '#b8860b'; ctx.font = 'bold 17px system-ui'; ctx.fillText('brief.md', 12, 24);
+    const typed = Math.floor((t * 2) % 10);
+    for (let i = 0; i < Math.min(8, typed); i++) { ctx.fillStyle = i === 0 ? '#7c5800' : '#6c757d'; ctx.fillRect(12, 38 + i * 16, 80 + ((i * 47) % 190), 7); }
+  });
+  monitor(g, -0.62, -0.38, 1.05, 0.6, overview.tex, 0.15);
+  monitor(g, 0.62, -0.38, 1.05, 0.6, brief.tex, -0.15);
+  // nameplate facing the room + gold accent lamp
+  const { tex } = canvasTexture(512, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#1a1206'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#fcc419'; ctx.font = 'bold 30px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(cfg.label, w / 2, h / 2);
+  });
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.2), new THREE.MeshBasicMaterial({ map: tex }));
+  plate.position.set(0, 0.6, D / 2 + 0.012); g.add(plate);
+  const lampLight = new THREE.PointLight(0xffd43b, 3, 6, 1.6); lampLight.position.set(cfg.x, 2.6, cfg.z + 0.4); root.add(lampLight);
+  // corner rug
+  const rug = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 3.6), mat(0x4a3b1f, { roughness: 1 }));
+  rug.rotation.x = -Math.PI / 2; rug.position.set(cfg.x, 0.011, cfg.z + 0.5); rug.receiveShadow = true; root.add(rug);
+  nav.blockRect(cfg.x - W / 2, cfg.z - D / 2, cfg.x + W / 2, cfg.z + D / 2, 0.3);
+
+  const particles = workParticles(AGENT_COLORS.director, root, cfg.x, 1.8, cfg.z - 0.3);
+  let acc = 0, on = false;
+  overview.redraw(0, false); brief.redraw(0, false);
+  return {
+    seat: { pos: new THREE.Vector3(cfg.x, 0, cfg.z + 1.15), face: Math.PI, sit: true },
+    setActive(v) { on = v; particles.visible = v; lampLight.intensity = v ? 8 : 3; overview.redraw(0, v); brief.redraw(0, v); },
+    tick(t, dt) {
+      particles.tick(dt);
+      if (!on) return;
+      acc += dt; if (acc > 0.25) { acc = 0; overview.redraw(t, true); brief.redraw(t, true); }
+    },
+  };
+}
+
 function buildChannel(root, nav) {
   const cfg = DESKS['channel-manager'];
   const { g, seat } = deskBase('channel-manager', cfg, root, nav);
@@ -504,7 +579,7 @@ function buildWarRoom(root, nav) {
   leg.position.set(WAR_ROOM.x, 0.37, WAR_ROOM.z); root.add(leg);
   nav.blockCircle(WAR_ROOM.x, WAR_ROOM.z, 1.4, 0.3);
 
-  // The Director (main Claude session) has no body: it "speaks" from the whiteboard.
+  // Fallback voice at the whiteboard (the Director normally speaks through their own avatar).
   const bubble = document.createElement('div');
   bubble.className = 'bubble director hidden';
   const anchor = new CSS2DObject(bubble); anchor.position.set(0, 4.15, 0.2); g.add(anchor);
@@ -517,6 +592,7 @@ function buildWarRoom(root, nav) {
       clearTimeout(timer); timer = setTimeout(() => bubble.classList.add('hidden'), ms);
       flash = 1;
     },
+    flash() { flash = 1; },
     tick(dt) { if (flash > 0) { flash = Math.max(0, flash - dt * 1.5); surface.material.emissiveIntensity = 0.25 + flash * 0.4; } },
   };
 }
@@ -573,16 +649,18 @@ export function buildOffice(scene) {
     producer: buildProducer(root, nav),
     editor: buildEditor(root, nav),
     'channel-manager': buildChannel(root, nav),
+    director: buildDirector(root, nav),
   };
   const screening = buildScreeningRoom(root, nav);
   const whiteboard = buildWarRoom(root, nav);
   const breakSpots = buildBreakroom(root, nav);
-  [[-14, -9], [5.8, -9.2], [14, 9], [-14, 3.2], [3.5, 8.8], [14, 0.2], [-6.5, -9.2]].forEach(([x, z]) => plant(x, z, root, nav));
+  [[-14, -9], [5.8, -9.2], [14, 9], [-14, 3.2], [6.4, 9.0], [14, 0.2], [-6.5, -9.2]].forEach(([x, z]) => plant(x, z, root, nav));
 
   zoneLabel('✍️ Zone 1 · Strategy & Script', 'Producer', DESKS.producer.x, 3.7, DESKS.producer.z - 1.5, root, AGENT_COLORS.producer);
   zoneLabel('🎞️ Zone 2 · Production & Render', 'Editor', DESKS.editor.x, 3.4, DESKS.editor.z - 0.6, root, AGENT_COLORS.editor);
   zoneLabel('🍿 Zone 3 · Screening Room', 'QA Reviewer', 11, 3.4, -5.5, root, AGENT_COLORS['qa-reviewer']);
   zoneLabel('📈 Zone 4 · Publishing & Analytics', 'Channel Manager', DESKS['channel-manager'].x, 4.1, DESKS['channel-manager'].z - 1.6, root, AGENT_COLORS['channel-manager']);
+  zoneLabel("🎬 Zone 5 · Director's Corner", 'Executive Desk', DESKS.director.x, 3.3, DESKS.director.z - 0.4, root, AGENT_COLORS.director);
   zoneLabel('🧭 War Room', 'handoff meetings', WAR_ROOM.x + 4.4, 3.6, -9.4, root, 0xfcc419);
   zoneLabel('☕ Breakroom', 'idle agents hang out', -10.8, 2.6, 7.2, root, 0xadb5bd);
 
@@ -593,10 +671,16 @@ export function buildOffice(scene) {
   });
   const lookAt = (from, target) => Math.atan2(target.x - from.x, target.z - from.z);
   const boardPoint = new THREE.Vector3(WAR_ROOM.x, 0, -9.5);
+  // Director briefs from beside the whiteboard, facing the team around the table.
+  const presenterSpot = new THREE.Vector3(WAR_ROOM.x + 2.2, 0, -8.6);
 
   /** Resolve a zone to {pos, face, sit} for an agent. `variant` picks an alternate breakroom spot. */
   function spot(zone, agentKey, variant = 0) {
     const k = Math.max(0, AGENT_ORDER.indexOf(agentKey));
+    if (agentKey === 'director') {
+      if (zone === 'whiteboard') return { pos: presenterSpot.clone(), face: lookAt(presenterSpot, new THREE.Vector3(WAR_ROOM.x, 0, WAR_ROOM.z + 1)) };
+      return { ...stations.director.seat, pos: stations.director.seat.pos.clone() }; // desk is the Director's home
+    }
     switch (zone) {
       case 'desk':
         if (agentKey === 'qa-reviewer') return spot('screening', agentKey);

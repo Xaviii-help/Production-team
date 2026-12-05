@@ -14,7 +14,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { toSlim, mapHook, createMapperContext, deskOf, statusLine, qaScoreOf, DEFAULT_STAGES } from '../shared/hookMapper.js';
+import { toSlim, mapHook, createMapperContext, deskOf, statusLine, qaScoreOf, DEFAULT_STAGES, ROOT_AGENT, DESKS } from '../shared/hookMapper.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -65,6 +65,8 @@ function readQaScore() {
 }
 
 function ingest(slim) {
+  // Root orchestrator events (no agent_id, e.g. from an older hook script) belong to the Director.
+  if (!slim.agent_id || slim.agent_id === ROOT_AGENT) slim = { ...slim, agent_id: ROOT_AGENT, agent_type: DESKS.includes(slim.agent_type) ? slim.agent_type : ROOT_AGENT };
   if (slim.event === 'SubagentStop' && slim.agent_type === 'qa-reviewer' && slim.qa_score == null) {
     const q = readQaScore();
     if (q != null) slim = { ...slim, qa_score: q };
@@ -122,7 +124,7 @@ app.get('/api/history', (_req, res) => res.json(history));
 let run = null; // { runner, topic, startedAt, stop(), tokens, cost }
 const pipelineState = () => (run ? { running: true, runner: run.runner, topic: run.topic, startedAt: run.startedAt, tokens: run.tokens, cost: run.cost } : { running: false });
 
-const pipelinePrompt = (topic, notes) => `Use the yt-pipeline-orchestrator skill to produce a YouTube video about: "${topic}".${notes ? `\nExtra notes from the user: ${notes}` : ''}
+const pipelinePrompt = (topic, notes) => `As the Director, use the yt-pipeline-orchestrator skill to produce a YouTube video about: "${topic}".${notes ? `\nExtra notes from the user: ${notes}` : ''}
 Work only inside workspace/. Delegate each stage to the producer, editor, qa-reviewer and channel-manager subagents in order; if QA scores below 8/10, send it back to the editor once, then re-screen.`;
 
 /** Shared handler for stream-json (CLI) and SDK messages: narration, usage, result. Movement comes from hooks. */
@@ -182,6 +184,8 @@ function runPipelineCLI(topic, notes) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose',
     '--permission-mode', process.env.PIPELINE_PERMISSION_MODE || 'acceptEdits',
     '--allowedTools', ...CLI_ALLOWED_TOOLS];
+  // Run the main thread as the Director agent (.claude/agents/director.md); its hook events map to agent_id "director".
+  if (process.env.PIPELINE_AGENT !== '') args.push('--agent', process.env.PIPELINE_AGENT || 'director');
   if (process.env.PIPELINE_MODEL) args.push('--model', process.env.PIPELINE_MODEL);
   if (process.env.PIPELINE_MAX_TURNS) args.push('--max-turns', process.env.PIPELINE_MAX_TURNS);
   const isWin = process.platform === 'win32';

@@ -4,6 +4,8 @@ description: Director. Run the YouTube pipeline for a topic by delegating to the
 ---
 # YouTube Pipeline Orchestrator (Director)
 
+Used by the `director` agent, which runs as the main session (`"agent": "director"` in `.claude/settings.json`; the server's Run Pipeline adds `--agent director`). If you are a plain main session without that agent, follow this skill anyway: you are the Director.
+
 You coordinate; you never script, render or review yourself. Files are the memory — re-read `task_plan.md` before every decision instead of relying on context.
 
 ## 1. Open (or resume) the project
@@ -43,7 +45,12 @@ After step 3 read the first two lines of `qa_report.md`:
 - Tick a checkbox only when the "done when" file check passes (Glob/ls — don't read big files).
 - On failure (desk returns without its files): retry that desk once with the error, then `status: needs-human` and stop.
 
-## 5. Finish
+## 5. Sign off (Director's final review)
+- Glob `upload_package/` (description, tags, captions, checklist present?) and read `metadata.json` → `title` only.
+- Approve: `status: staged` · or `needs-human` with one reason (below-bar, missing file).
+- Append `- <ISO time> | director | sign-off: <approved|needs-human> · QA n/10` to `progress.md`.
+
+## 6. Finish
 Reply with 3 lines max: final title, `workspace/projects/<slug>/upload_package/`, QA score (+ below-bar if flagged). Nothing is ever uploaded — the package is staged for a human.
 
 Narration: `[STATUS]:` lines per `office-status-narration` at start, at each dispatch, and at the end.

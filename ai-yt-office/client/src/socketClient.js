@@ -106,11 +106,13 @@ export class SocketClient {
 
     // ── Kickoff: the Director (main session) ──
     direct(200, { kind: 'pipeline', status: 'started', topic, summary: `Pipeline started (simulated): ${topic}` });
+    // The Director walks to the whiteboard and briefs the team (main.js briefTeam) while writing the brief + plan.
     director(1200, 'Skill', { skill: 'yt-pipeline-orchestrator' });
-    status('director', `New project ${slug} · Producer → Editor → QA → Channel Manager`, 1400);
+    status('director', `Briefing: ${slug} · Producer → Editor → QA → Channel Manager`, 1400);
     director(1600, 'Write', { file_path: f('brief.md') });
     director(900, 'Edit', { file_path: 'workspace/task_plan.md' });
     direct(300, board());
+    direct(3200, { kind: 'narration', agent: 'director', status: true, summary: 'Brief locked: one promise, 60s vertical. Pia, you are up.' });
 
     desk('producer', `Project ${slug}. Brief: ${f('brief.md')}. Follow your skill.`, 3000, [
       [0, 'Read', { file_path: f('brief.md') }],
@@ -177,7 +179,14 @@ export class SocketClient {
     `upload_package staged · 14 tags · ${isShort ? '#Shorts' : '6 chapters'} · private ✅`,
     [[4, 'channel-manager → done | upload_package/ staged (private)', 'staged']]);
 
-    direct(4000, () => ({ kind: 'pipeline', status: 'done', summary: `✅ Staged in ${P}/upload_package — QA 9/10 after 1 fix pass · "${title}"`, tokens }));
+    // Director's final review + sign-off (the Channel Manager handed upload_package/ to the Director at the whiteboard).
+    director(3500, 'Glob', { pattern: `${P}/upload_package/*` });
+    director(900, 'Read', { file_path: f('metadata.json') });
+    director(900, 'Edit', { file_path: 'workspace/task_plan.md' });
+    director(700, 'Edit', { file_path: 'workspace/progress.md' });
+    tick(null, 'director | sign-off: approved · QA 9/10', 'staged');
+    status('director', 'Signed off ✅ QA 9/10 · upload_package ready (private)', 600);
+    direct(3500, () => ({ kind: 'pipeline', status: 'done', summary: `✅ Staged in ${P}/upload_package — QA 9/10 after 1 fix pass · "${title}"`, tokens }));
     hook(800, { hook_event_name: 'Stop', last_assistant_message: 'All four desks done; upload package staged as private.' });
     this.timers.push(setTimeout(() => { this.simulating = false; this.onStatus?.(this.live ? 'live' : 'offline'); }, t + 12000));
   }
