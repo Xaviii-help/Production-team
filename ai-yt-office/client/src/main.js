@@ -6,6 +6,7 @@ import { buildOffice, ALL_AGENTS, AGENT_ORDER } from './officeMap.js';
 import { AgentAvatar, STATES } from './AgentAvatar.js';
 import { SocketClient } from './socketClient.js';
 import { UIOverlay } from './uiOverlay.js';
+import { VideoLibrary } from './videoLibrary.js';
 
 // ───────────────────────────── renderer / scene ─────────────────────────────
 const container = document.getElementById('app');
@@ -79,7 +80,10 @@ const ui = new UIOverlay(document.getElementById('hud'), {
   onSimulate: (topic) => { resetOffice(); socket.simulate(topic); },
   onStop: () => { if (socket.simulating) socket.stopSimulation(); else socket.stopPipeline(); resetOffice(); },
   onSelect: (key) => select(key),
+  onLibrary: () => { ui.flagNewVideo(false); library.open(lastProject); },
 });
+const library = new VideoLibrary(document.getElementById('hud'), { toast: (m, ms) => ui.toast(m, ms) });
+let lastProject = null; // active project slug from the board (task_plan.md)
 ui.renderRoster(agents);
 
 function select(key) {
@@ -284,6 +288,12 @@ function handle(e) {
       later(11000, () => Object.values(agents).forEach((ag) => { ag.currentTask = homeTask(ag); ag.goHome(); }));
       if (e.tokens) ui.setTokens(e.tokens, e.cost);
       ui.toast(e.summary, 8000);
+      // Live run finished: open the finished video once the celebration has started.
+      if (e.source !== 'demo') {
+        const slug = e.project && e.project !== 'none' ? e.project : lastProject;
+        ui.flagNewVideo(true);
+        later(5000, () => { ui.flagNewVideo(false); library.open(slug); });
+      } else later(4000, () => ui.toast('Simulation only — no real video was made. Click 🎞️ Videos to watch real renders.', 6000));
     } else if (e.status === 'error' || e.status === 'stopped') {
       ui.setRunning(false); running = false; ui.toast(e.summary, 8000); dirSay(`⚠ ${e.summary}`, 6000);
     } else if (e.status === 'init') ui.toast(e.summary);
@@ -363,6 +373,8 @@ function handle(e) {
 }
 
 function applyBoard(board) {
+  if (board.active && board.active !== 'none') lastProject = board.active;
+  if (library.isOpen && board.status === 'staged') library.refresh(library.current);
   const firstOpen = board.stages.findIndex((s) => !s.done);
   office.whiteboard.redraw({ ...board, current: board.active === 'none' ? -1 : firstOpen });
   ui.renderStages(board);

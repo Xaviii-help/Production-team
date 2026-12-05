@@ -103,6 +103,13 @@ Each avatar has a colour, a role badge on chest and back (P / E / QA / CM), an a
 6. **Final review**: the Channel Manager hands `upload_package/` to Dana, who reviews it, says *"Signed off ✅"* and records the sign-off.
 7. The whole team cheers at the whiteboard. The desks head to the breakroom and Dana goes back to the Executive Desk.
 
+### 🎞️ Videos (watch the finished product + every previous video)
+Click **🎞️ Videos** in the top bar to open the library. The server must be running. The library lists every project in `workspace/projects/`, newest first, each with its QA score. Pick one to:
+- **watch** it in the page (`final.mp4` if present, otherwise `draft.mp4`), with seeking, fullscreen and a download link;
+- see its title, alternate titles, description and tags (with **Copy** buttons for YouTube Studio), chapters, QA report, thumbnail brief, contact sheet, and links to every file.
+
+When a **live** run finishes, the Videos button lights up and the library opens on the new video by itself. Simulated runs don't make a real video, so the library stays closed. Use `npm run sample` for a free real render to watch.
+
 ### HUD
 - Top bar: topic, ▶ Run Pipeline (live), 🎬 Simulate Pipeline, ⏹ Stop, connection pill and FPS meter.
 - Left: pipeline stage tracker and a team roster with live states.
@@ -239,6 +246,8 @@ The pipeline deliberately stops at a **private, staged** `upload_package/`. To l
 | POST | `/api/run-pipeline/stop` | stop the running pipeline (kills the CLI process) |
 | POST | `/api/pipeline` | same as run-pipeline, but through the Agent SDK in-process |
 | GET | `/api/run-pipeline` · `/api/board` · `/api/history` · `/api/health` | state |
+| GET | `/api/projects` · `/api/projects/:slug` | video library: project list (newest first) and one project's details |
+| GET | `/api/media/<slug>/<file>` | read-only project files; videos stream with HTTP Range so seeking works |
 | WS | `/ws` | `hello` (history + board) then normalized events `{kind, agent, tool, summary, zone, …}` |
 
 `npm run test:hook` sends a fake hook event through the real hook script, so you can check that the bridge works.

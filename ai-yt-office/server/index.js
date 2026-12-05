@@ -152,7 +152,7 @@ function makeStreamHandler(source) {
     } else if (m.type === 'result' && run) {
       run.cost = m.total_cost_usd || 0;
       run.gotResult = true;
-      emit({ kind: 'pipeline', source, status: m.subtype === 'success' && !m.is_error ? 'done' : 'error', cost: run.cost, tokens: run.tokens,
+      emit({ kind: 'pipeline', source, status: m.subtype === 'success' && !m.is_error ? 'done' : 'error', cost: run.cost, tokens: run.tokens, project: readBoard().active,
         summary: m.subtype === 'success' ? clip(m.result, 300) : `Pipeline ended: ${m.subtype}` });
     }
   };
@@ -289,6 +289,68 @@ app.post(['/api/run-pipeline/stop', '/api/pipeline/stop'], (_req, res) => {
 });
 app.get(['/api/run-pipeline', '/api/pipeline'], (_req, res) => res.json(pipelineState()));
 app.get('/api/health', (_req, res) => res.json({ ok: true, clients: wss.clients.size, events: history.length, pipeline: pipelineState() }));
+
+// ───────────────────────────── video library (finished + previous projects) ─────────────────────────────
+const PROJECTS = path.join(WORKSPACE, 'projects');
+const SLUG_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
+const VIDEO_PREFERENCE = ['final.mp4', 'draft.mp4'];
+const readJSON = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const readText = (f, n = 8000) => { try { return fs.readFileSync(f, 'utf8').slice(0, n); } catch { return null; } };
+const lines = (t) => (t || '').split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+
+function projectInfo(slug, full = false) {
+  const dir = path.join(PROJECTS, slug);
+  const top = fs.readdirSync(dir);
+  const video = VIDEO_PREFERENCE.find((f) => top.includes(f)) || top.find((f) => /\.mp4$/i.test(f) && !/^graphics/i.test(f)) || null;
+  const meta = readJSON(path.join(dir, 'metadata.json')) || {};
+  const render = readJSON(path.join(dir, 'render_report.json')) || {};
+  const qa = readText(path.join(dir, 'qa_report.md'), full ? 12000 : 400);
+  const metrics = readJSON(path.join(dir, 'qa', 'metrics.json'));
+  const edl = readJSON(path.join(dir, 'edl.json')) || {};
+  const verdict = (qa?.match(/VERDICT:\s*(PASS|FIX)/i) || [])[1]?.toUpperCase() || null;
+  const mtime = fs.statSync(video ? path.join(dir, video) : dir).mtimeMs;
+  const info = {
+    slug, video, updated: mtime,
+    title: meta.title || edl.title || slug.replace(/-/g, ' '),
+    qaScore: qaScoreOf(qa) ?? metrics?.score?.total ?? null, qaAuto: !qa && metrics?.score?.total != null, verdict, belowBar: !!meta.below_bar,
+    duration: render.duration ?? null, format: render.format || meta.format || null,
+    width: render.width ?? null, height: render.height ?? null, audio: render.audio_mode || null,
+    staged: top.includes('upload_package'),
+  };
+  if (!full) return info;
+  const up = path.join(dir, 'upload_package');
+  const upFiles = fs.existsSync(up) ? fs.readdirSync(up) : [];
+  return {
+    ...info,
+    titleAlternates: meta.title_alternates || [],
+    description: readText(path.join(up, 'description.txt')) ?? meta.description ?? '',
+    tags: lines(readText(path.join(up, 'tags.txt'))).length ? lines(readText(path.join(up, 'tags.txt'))) : meta.tags || [],
+    hashtags: meta.hashtags || [],
+    chapters: readText(path.join(up, 'chapters.txt')) || '',
+    thumbnailBrief: readText(path.join(up, 'thumbnail_brief.md'), 3000) || '',
+    qaReport: qa || '',
+    renderWarnings: render.warnings || [],
+    contactSheet: fs.existsSync(path.join(dir, 'qa', 'contact_sheet.jpg')) ? 'qa/contact_sheet.jpg' : null,
+    files: [...top.filter((f) => !f.startsWith('.')), ...upFiles.map((f) => `upload_package/${f}`)],
+  };
+}
+
+app.get('/api/projects', (_req, res) => {
+  if (!fs.existsSync(PROJECTS)) return res.json([]);
+  const list = fs.readdirSync(PROJECTS, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && SLUG_OK.test(d.name))
+    .map((d) => { try { return projectInfo(d.name); } catch { return null; } })
+    .filter(Boolean)
+    .sort((a, b) => b.updated - a.updated);
+  res.json(list);
+});
+app.get('/api/projects/:slug', (req, res) => {
+  const { slug } = req.params;
+  if (!SLUG_OK.test(slug) || !fs.existsSync(path.join(PROJECTS, slug))) return res.status(404).json({ error: 'no such project' });
+  res.json(projectInfo(slug, true));
+});
+// Project files (videos stream with HTTP Range so the player can seek). Read-only; dotfiles hidden.
+app.use('/api/media', express.static(PROJECTS, { dotfiles: 'ignore', index: false, fallthrough: false, cacheControl: false }));
 
 const dist = path.join(PROJECT_ROOT, 'client', 'dist');
 if (fs.existsSync(dist)) app.use(express.static(dist));

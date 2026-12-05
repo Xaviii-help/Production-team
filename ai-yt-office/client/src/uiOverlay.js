@@ -11,7 +11,7 @@ const DEFAULT_TOPIC = 'Create a 60-second YouTube Short on how WebGPU works';
 const DIRECTOR = { name: 'Director', color: 0xfcc419 };
 
 export class UIOverlay {
-  constructor(root, { onRun, onSimulate, onStop, onSelect }) {
+  constructor(root, { onRun, onSimulate, onStop, onSelect, onLibrary }) {
     this.root = root;
     this.onSelect = onSelect;
     this.filter = 'all';
@@ -23,9 +23,10 @@ export class UIOverlay {
         <form id="runForm">
           <input id="topic" value="${esc(DEFAULT_TOPIC)}" placeholder="${esc(DEFAULT_TOPIC)}" autocomplete="off" aria-label="Video topic" />
           <button type="submit" id="runBtn" title="Run the real Claude Code pipeline on the server">▶ Run Pipeline</button>
-          <button type="button" id="simBtn" class="sim" title="Play the full 4-agent choreography locally, no API calls">🎬 Simulate Pipeline</button>
+          <button type="button" id="simBtn" class="sim" title="Play the full 5-role choreography locally, no API calls">🎬 Simulate Pipeline</button>
           <button type="button" id="stopBtn" class="ghost">⏹</button>
         </form>
+        <button type="button" id="libBtn" class="ghost" title="Watch the finished video and all previous ones">🎞️ Videos</button>
         <span class="fps" id="fps">-- fps</span>
       </header>
 
@@ -54,6 +55,7 @@ export class UIOverlay {
     this.$('runForm').addEventListener('submit', (e) => { e.preventDefault(); onRun(topic()); });
     this.$('simBtn').addEventListener('click', () => onSimulate(topic()));
     this.$('stopBtn').addEventListener('click', () => onStop());
+    this.$('libBtn').addEventListener('click', () => onLibrary?.());
     this.$('filter').addEventListener('change', (e) => { this.filter = e.target.value; this.renderFilter(); });
     addEventListener('keydown', (e) => { if (e.key === 'Escape') onSelect(null); });
     this.renderStages({ active: 'none', status: 'idle', stages: [] });
@@ -71,6 +73,9 @@ export class UIOverlay {
     this.$('runBtn').textContent = running ? '⏳ Running…' : '▶ Run Pipeline';
     if (topic) this.$('topic').value = topic;
   }
+
+  /** Highlight the Videos button when a new video is ready. */
+  flagNewVideo(on = true) { this.$('libBtn').classList.toggle('new', on); }
 
   setFps(fps) {
     const el = this.$('fps');
