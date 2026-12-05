@@ -1,0 +1,19 @@
+{
+  "version": 1, "title": "How WebGPU Works — in 60 Seconds", "format": "short",
+  "width": 1080, "height": 1920, "fps": 30, "wpm": 165,
+  "palette": { "bg": "#0b1020", "fg": "#ffffff", "accent": "#ff4d4d" },
+  "beats": [
+    { "id": "b01", "start": 0, "end": 3.5, "role": "hook", "vo": "Your browser can now talk to your GPU directly.", "caption": "Browser → GPU. Directly.", "visual": { "type": "kinetic", "text": "Direct GPU access" }, "broll": "GPU die macro push-in" },
+    { "id": "b02", "start": 3.5, "end": 8, "role": "setup", "vo": "For fifteen years the web went through WebGL, a wrapper around a 2007 graphics API.", "caption": "WebGL = a 2007-era API", "visual": { "type": "caption", "text": "WebGL (2011) → OpenGL ES 2.0", "bg": "#1a1033" } },
+    { "id": "b03", "start": 8, "end": 13, "role": "point", "vo": "WebGPU maps to the modern APIs underneath: Vulkan, Metal and Direct3D 12.", "caption": "Vulkan · Metal · D3D12", "visual": { "type": "diagram", "items": ["WebGPU", "Vulkan / Metal / D3D12", "GPU"] } },
+    { "id": "b04", "start": 13, "end": 18, "role": "point", "vo": "You record commands into a buffer, then submit the whole batch at once.", "caption": "Record → submit in batches", "visual": { "type": "diagram", "items": ["encoder", "command buffer", "queue.submit()"], "bg": "#10202b" } },
+    { "id": "b05", "start": 18, "end": 23, "role": "proof", "vo": "That cuts driver overhead, so far more draw calls fit in each frame.", "caption": "Less overhead, more draw calls", "visual": { "type": "broll", "text": "Benchmark" }, "broll": "side-by-side particle demo, WebGL vs WebGPU" },
+    { "id": "b06", "start": 23, "end": 28.5, "role": "point", "vo": "And it has compute shaders, so the GPU can run math that is not graphics at all.", "caption": "Compute shaders = GPU math", "visual": { "type": "kinetic", "text": "Compute shaders", "bg": "#1f0f14" } },
+    { "id": "b07", "start": 28.5, "end": 34, "role": "proof", "vo": "That is why AI models and physics simulations can now run in a browser tab.", "caption": "AI + physics in a tab", "visual": { "type": "broll", "text": "In-browser LLM" }, "broll": "screen capture: LLM running in Chrome" },
+    { "id": "b08", "start": 34, "end": 40, "role": "point", "vo": "Shaders are written in WGSL, a new language designed to be safe and portable.", "caption": "Shaders in WGSL", "visual": { "type": "caption", "text": "@compute @workgroup_size(64)", "bg": "#0f1d14" } },
+    { "id": "b09", "start": 40, "end": 46, "role": "proof", "vo": "Chrome shipped it in 2023, and Firefox and Safari followed.", "caption": "Chrome 2023 → Firefox, Safari", "visual": { "type": "diagram", "items": ["Chrome 113", "Firefox", "Safari"] } },
+    { "id": "b10", "start": 46, "end": 53, "role": "payoff", "vo": "So the browser is no longer a toy renderer. It is a real GPU platform.", "caption": "The browser = a GPU platform", "visual": { "type": "title", "text": "A real GPU platform" } },
+    { "id": "b11", "start": 53, "end": 57.5, "role": "cta", "vo": "Follow for part two, where we write our first shader.", "caption": "Part 2: your first shader", "visual": { "type": "cta", "text": "Follow for Part 2" } }
+  ],
+  "lower_thirds": [ { "start": 8.3, "end": 12.5, "title": "WebGPU", "subtitle": "W3C standard · shipped 2023" } ]
+}

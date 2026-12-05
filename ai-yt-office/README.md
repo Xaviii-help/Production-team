@@ -46,7 +46,15 @@ cd ai-yt-office/client
 npm run dev
 ```
 
-Open **http://localhost:5173**. Check the server with `curl http://localhost:3001/api/health`, and send a test hook event with `npm run test:hook` (from `ai-yt-office/`).
+Open **http://localhost:5173**.
+
+**See a real video for free.** This makes no Claude calls and needs only ffmpeg. It renders the bundled sample Short with the same scripts the Editor and QA use:
+
+```bash
+npm run sample
+```
+
+The output goes to `workspace/projects/sample-webgpu-short/draft.mp4`, with QA sheets in `qa/`. On Windows the voice comes from built-in speech (SAPI); elsewhere it's a placeholder tone unless `espeak-ng` is installed. Check the server with `curl http://localhost:3001/api/health`, and send a test hook event with `npm run test:hook` (from `ai-yt-office/`).
 
 To serve a production build from the server alone (http://localhost:3001):
 
