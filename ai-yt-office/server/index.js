@@ -293,6 +293,21 @@ app.get('/api/health', (_req, res) => res.json({ ok: true, clients: wss.clients.
 const dist = path.join(PROJECT_ROOT, 'client', 'dist');
 if (fs.existsSync(dist)) app.use(express.static(dist));
 
+// Friendly message instead of a stack trace when the port is taken (usually an older server still running).
+function onListenError(err) {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n❌ Port ${PORT} is already in use — an office server is probably still running.`);
+    console.error(`   Check: open http://localhost:${PORT}/api/health (if it says ok, just use that one).`);
+    console.error(process.platform === 'win32'
+      ? `   Stop it (PowerShell): Stop-Process -Id (Get-NetTCPConnection -LocalPort ${PORT} -State Listen).OwningProcess -Force`
+      : `   Stop it: kill $(lsof -t -i :${PORT})`);
+    console.error('   Tip: run either `npm run dev` OR `npm run server` + `npm run client`, not both.\n');
+  } else console.error('Server failed to start:', err.message);
+  process.exit(1);
+}
+server.on('error', onListenError);
+wss.on('error', () => {}); // the same listen error is re-emitted here; handled above
+
 server.listen(PORT, () => {
   console.log(`🏢 AI YT Office bridge on http://localhost:${PORT}  (WS ws://localhost:${PORT}/ws)`);
   console.log(`   hooks → POST /api/hook-event   ·   UI runs → POST /api/run-pipeline (${CLAUDE_BIN} -p)`);
