@@ -113,8 +113,11 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 controls.addEventListener('start', () => { follow = false; });
 
 // ───────────────────────────── choreography ─────────────────────────────
-// Handoff: the finishing agent carries its artifact to the War Room; the next agent meets them there,
-// they exchange bubbles, then the giver goes to the breakroom and the receiver goes to work.
+// Everything below is driven passively by hook events mapped to `action`s (shared/hookMapper.js):
+//   to_desk (SubagentStart) · research (Read/Grep/Glob/Web*) · work (Write/Edit/Bash) · render (ffmpeg/Remotion)
+//   review (QA media) · handoff (SubagentStop) · next_stage · dispatch / director / turn_end (main session)
+// Handoff: the finishing agent carries its artifact to the War Room with a one-sentence bubble; the next desk walks
+// over to receive it, then waits at its desk until its own SubagentStart / first tool call.
 let handoff = null; // { from, artifact, fromHere, to, toHere, timer }
 let tokensSeen = { input: 0, output: 0 };
 const later = (ms, fn) => setTimeout(fn, ms);
@@ -122,7 +125,10 @@ const later = (ms, fn) => setTimeout(fn, ms);
 function resetOffice() {
   if (handoff) clearTimeout(handoff.timer);
   handoff = null;
-  for (const a of Object.values(agents)) { a.inMeeting = false; a.carry(null); a.currentTask = 'Hanging out in the breakroom'; a.goHome(); }
+  for (const a of Object.values(agents)) {
+    a.inMeeting = false; a.started = false; clearTimeout(a.readyTimer); a.carry(null); a.setActivity(null);
+    a.currentTask = 'Hanging out in the breakroom'; a.goHome();
+  }
   ui.setRunning(false);
 }
 
@@ -135,41 +141,51 @@ function tryExchange() {
   from.faceToward(to.group.position); to.faceToward(from.group.position);
   from.say(`Here's ${artifact} 👉`, 2600);
   office.whiteboard.say(`${from.def.name} → ${to.def.name}: ${artifact}`, 3500);
-  later(1100, () => { from.carry(null); to.carry(artifact); to.say('Got it! On it 👍', 2400); });
+  later(1100, () => { from.carry(null); to.carry(artifact); to.say('Got it 👍', 2200); });
   later(2800, () => {
     from.inMeeting = false; from.currentTask = 'Break time ☕'; from.goHome();
-    to.inMeeting = false; to.carry(null); to.goToWork();
+    to.inMeeting = false; to.carry(null);
+    if (to.started) to.goToWork();
+    else { // on deck: wait at the desk for the Director to actually start this subagent
+      to.currentTask = 'Ready for the next stage';
+      to.goTo('desk', STATES.IDLE, { onArrive: () => to.say('Ready when you are ✋', 2500) });
+      clearTimeout(to.readyTimer);
+      to.readyTimer = later(60000, () => { if (!to.started && to.state === STATES.IDLE) to.goHome(); });
+    }
   });
 }
 
-/** Bring `a` into the pipeline: meet the previous agent (or the Director's brief) at the War Room, then go to work. */
-function assign(a, task) {
-  if (a.inMeeting || a.isWorking) return;
+/** Walk `a` to the War Room to receive the pending handoff. Returns false if there is nothing to receive. */
+function receive(a) {
+  if (!handoff || handoff.to || handoff.from === a || a.inMeeting || a.isWorking) return false;
+  const h = handoff;
+  h.to = a;
   a.inMeeting = true;
-  a.currentTask = task || 'Assigned';
-  if (handoff && !handoff.to && handoff.from !== a) {
-    handoff.to = a;
-    a.say('📥 Coming to the War Room', 2200);
-    a.goTo('whiteboard', STATES.MEETING, { onArrive: () => { if (handoff?.to === a) { handoff.toHere = true; tryExchange(); } } });
-  } else {
-    a.goTo('whiteboard', STATES.MEETING, {
-      onArrive: () => {
-        office.whiteboard.say(`Brief for ${a.def.name}: ${a.currentTask}`, 3500);
-        a.faceToward(new THREE.Vector3(0, 0, -9.5));
-        later(900, () => a.say('📥 Got the brief!', 2000));
-        later(2600, () => { a.inMeeting = false; a.goToWork(); });
-      },
-    });
-  }
+  a.say('📥 Coming to the War Room', 2200);
+  a.goTo('whiteboard', STATES.MEETING, { onArrive: () => { if (handoff === h) { h.toHere = true; tryExchange(); } } });
+  return true;
 }
 
-/** `a` finished: carry the artifact to the War Room and wait for the next desk (15 s max). */
-function finish(a) {
+/** SubagentStart: breakroom → desk (via the War Room if a handoff is waiting for this agent). */
+function startDesk(a) {
+  a.started = true;
+  clearTimeout(a.readyTimer);
+  if (a.inMeeting) return;          // already walking to a handoff; tryExchange sends it to work
+  if (receive(a)) return;
+  if (a.isWorking) return;
+  a.say('Heading to my desk 💼', 2000);
+  a.goToWork();
+}
+
+/** SubagentStop: carry the artifact to the War Room with a one-sentence handoff bubble; wait ≤15 s for the next desk. */
+function finish(a, sentence) {
   if (handoff && !handoff.to) { clearTimeout(handoff.timer); handoff.from.inMeeting = false; handoff.from.carry(null); handoff.from.goHome(); }
+  a.started = false;
   a.inMeeting = true;
-  a.currentTask = `Handing off ${a.def.artifact}`;
+  a.setActivity(null);
+  a.currentTask = sentence || `Handing off ${a.def.artifact}`;
   a.carry(a.def.artifact);
-  a.say(`Done! Taking ${a.def.artifact} to the War Room`, 2600);
+  a.say(sentence || `Done! Taking ${a.def.artifact} to the War Room`, 4500);
   const h = { from: a, artifact: a.def.artifact, fromHere: false, to: null, toHere: false };
   h.timer = later(15000, () => {
     if (handoff === h && !h.to) { handoff = null; a.inMeeting = false; a.carry(null); a.goHome(); }
@@ -177,6 +193,8 @@ function finish(a) {
   handoff = h;
   a.goTo('whiteboard', STATES.MEETING, { onArrive: () => { if (handoff === h) { h.fromHere = true; tryExchange(); } } });
 }
+
+const ACTIVITY_ACTIONS = new Set(['research', 'work', 'render', 'review', 'skill']);
 
 function handle(e) {
   if (e.kind === 'hello') {
@@ -188,78 +206,90 @@ function handle(e) {
   if (e.kind === 'board') return applyBoard(e.board);
   ui.logEvent(e);
 
-  const a = agents[e.agent]; // undefined → the Director (main session) speaking from the whiteboard
+  const a = agents[e.agent]; // undefined → the Director (main session), who speaks from the whiteboard
   if (a && e.kind !== 'usage') a.log(e);
 
-  switch (e.kind) {
-    case 'pipeline':
-      if (e.status === 'started') {
-        ui.setRunning(true, e.topic);
-        office.whiteboard.say(`Kickoff: ${e.topic}`, 6000);
-        for (const ag of Object.values(agents)) if (!ag.isWorking) ag.goTo('whiteboard', STATES.MEETING);
-        later(7000, () => Object.values(agents).forEach((ag) => { if (!ag.inMeeting && !ag.isWorking && ag.zone === 'whiteboard') ag.goHome(); }));
-      } else if (e.status === 'done') {
-        ui.setRunning(false);
-        if (handoff) { clearTimeout(handoff.timer); handoff = null; }
-        office.whiteboard.say('🎉 Video staged! Great work, team.', 7000);
-        for (const ag of Object.values(agents)) {
-          ag.inMeeting = false; ag.carry(null);
-          ag.goTo('whiteboard', STATES.MEETING, { onArrive: () => later(300 + Math.random() * 400, () => ag.cheer()) });
-        }
-        later(11000, () => Object.values(agents).forEach((ag) => { ag.currentTask = 'Hanging out in the breakroom'; ag.goHome(); }));
-        if (e.tokens) ui.setTokens(e.tokens, e.cost);
-        ui.toast(e.summary, 8000);
-      } else if (e.status === 'error' || e.status === 'stopped') {
-        ui.setRunning(false); ui.toast(e.summary, 8000); office.whiteboard.say(`⚠ ${e.summary}`, 6000);
-      } else if (e.status === 'init') ui.toast(e.summary);
-      break;
-
-    case 'prompt':
-      office.whiteboard.say(`📝 ${e.summary}`, 5000);
-      break;
-
-    case 'agent_start':
-      if (a) assign(a, a.currentTask.startsWith('Assigned') ? a.currentTask : 'Starting work');
-      break;
-
-    case 'agent_stop':
-      if (a) finish(a);
-      break;
-
-    case 'tool_start':
-      if (!a) { // Director
-        if (e.target && agents[e.target]) {
-          const task = e.summary.replace(/^Assigning [^:]+: /, '');
-          office.whiteboard.say(`Assigning ${agents[e.target].def.name}: ${task}`, 4000);
-          assign(agents[e.target], `Assigned: ${task}`);
-        } else office.whiteboard.say(e.summary, 3000);
-        break;
+  // ── pipeline lifecycle + stream-json extras (not hooks) ──
+  if (e.kind === 'pipeline') {
+    if (e.status === 'started') {
+      ui.setRunning(true, e.topic);
+      office.whiteboard.say(`Kickoff: ${e.topic}`, 6000);
+    } else if (e.status === 'done') {
+      ui.setRunning(false);
+      if (handoff) { clearTimeout(handoff.timer); handoff = null; }
+      office.whiteboard.say('🎉 Video staged! Great work, team.', 7000);
+      for (const ag of Object.values(agents)) {
+        ag.inMeeting = false; ag.started = false; ag.carry(null); ag.setActivity(null);
+        ag.goTo('whiteboard', STATES.MEETING, { onArrive: () => later(300 + Math.random() * 400, () => ag.cheer()) });
       }
-      a.say(e.summary, 3000);
-      a.currentTask = e.summary;
-      if (!a.inMeeting && !a.isWorking && a.state !== STATES.WALKING) a.goToWork();
+      later(11000, () => Object.values(agents).forEach((ag) => { ag.currentTask = 'Hanging out in the breakroom'; ag.goHome(); }));
+      if (e.tokens) ui.setTokens(e.tokens, e.cost);
+      ui.toast(e.summary, 8000);
+    } else if (e.status === 'error' || e.status === 'stopped') {
+      ui.setRunning(false); ui.toast(e.summary, 8000); office.whiteboard.say(`⚠ ${e.summary}`, 6000);
+    } else if (e.status === 'init') ui.toast(e.summary);
+    return;
+  }
+  if (e.kind === 'narration') {
+    const ms = Math.min(9000, 2500 + e.summary.length * 40);
+    if (a) { a.say(e.summary, ms); a.currentTask = e.summary; } else office.whiteboard.say(e.summary, ms);
+    return;
+  }
+  if (e.kind === 'usage') {
+    const delta = (e.tokens.input - tokensSeen.input) + (e.tokens.output - tokensSeen.output);
+    if (a && delta > 0) a.tokens += delta;
+    tokensSeen = e.tokens;
+    ui.setTokens(e.tokens);
+    return;
+  }
+  if (e.kind === 'notification') { office.whiteboard.say(`🔔 ${e.summary}`, 5000); return; }
+
+  // ── hook actions ──
+  switch (e.action) {
+    case 'to_desk':
+      if (a) startDesk(a);
       break;
 
-    case 'tool_end':
+    case 'handoff':
+      if (a) finish(a, e.summary);
+      break;
+
+    case 'next_stage':
+      office.whiteboard.say(e.summary, 4500);
+      if (e.next && agents[e.next]) later(700, () => receive(agents[e.next]));
+      break;
+
+    case 'dispatch': {
+      const t = agents[e.target];
+      const task = e.summary.replace(/^Assigning [^:]+: /, '');
+      office.whiteboard.say(t ? `Assigning ${t.def.name}: ${task}` : e.summary, 4000);
+      if (t) {
+        t.currentTask = `Assigned: ${task}`;
+        // Movement waits for SubagentStart; fall back if a CLI build doesn't emit it.
+        later(4000, () => { if (!t.started) startDesk(t); });
+      }
+      break;
+    }
+
+    case 'director':
+      office.whiteboard.say(e.summary, 3000);
+      break;
+
+    case 'turn_end':
+      office.whiteboard.say(e.summary, 3500);
+      break;
+
+    case 'tool_done':
       if (a && e.error) a.say(e.summary, 3000);
       break;
 
-    case 'narration':
-      if (a) { a.say(e.summary, Math.min(9000, 2500 + e.summary.length * 40)); a.currentTask = e.summary; }
-      else office.whiteboard.say(e.summary, Math.min(9000, 2500 + e.summary.length * 40));
-      break;
-
-    case 'notification':
-      office.whiteboard.say(`🔔 ${e.summary}`, 5000);
-      break;
-
-    case 'usage': {
-      const delta = (e.tokens.input - tokensSeen.input) + (e.tokens.output - tokensSeen.output);
-      if (a && delta > 0) a.tokens += delta;
-      tokensSeen = e.tokens;
-      ui.setTokens(e.tokens);
-      break;
-    }
+    default:
+      if (a && ACTIVITY_ACTIONS.has(e.action)) {
+        if (e.action !== 'skill') a.setActivity(e.action);
+        a.say(e.summary, 3000);
+        a.currentTask = e.summary;
+        if (!a.inMeeting && !a.isWorking && a.state !== STATES.WALKING) { a.started = true; a.goToWork(); }
+      }
   }
 }
 

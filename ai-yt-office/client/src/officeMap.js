@@ -286,6 +286,7 @@ function buildProducer(root, nav) {
 function buildEditor(root, nav) {
   const cfg = DESKS.editor;
   const { g, seat } = deskBase('editor', cfg, root, nav);
+  let mode = 'edit'; // 'edit' | 'render' (declared first: the canvases below draw immediately)
   const timeline = canvasTexture(512, 128, (ctx, w, h, t = 0, on = false) => {
     ctx.fillStyle = '#0b0f19'; ctx.fillRect(0, 0, w, h);
     const tracks = [['#4dabf7', 0], ['#845ef7', 1], ['#20c997', 2], ['#fab005', 3]];
@@ -300,8 +301,8 @@ function buildEditor(root, nav) {
     grd.addColorStop(0, on ? `hsl(${(t * 30) % 360},60%,30%)` : '#141820'); grd.addColorStop(1, on ? `hsl(${(t * 30 + 90) % 360},60%,18%)` : '#141820');
     ctx.fillStyle = grd; ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = on ? '#fff' : '#495057'; ctx.font = 'bold 30px system-ui'; ctx.textAlign = 'center';
-    ctx.fillText(on ? '● RENDERING draft.mp4' : 'PREVIEW', w / 2, h / 2 + 10);
-    if (on) { ctx.fillStyle = '#495057'; ctx.fillRect(40, h - 30, w - 80, 8); ctx.fillStyle = '#51cf66'; ctx.fillRect(40, h - 30, ((t * 0.15) % 1) * (w - 80), 8); }
+    ctx.fillText(on ? (mode === 'render' ? '● RENDERING draft.mp4' : '✂ EDITING timeline') : 'PREVIEW', w / 2, h / 2 + 10);
+    if (on && mode === 'render') { ctx.fillStyle = '#495057'; ctx.fillRect(40, h - 30, w - 80, 8); ctx.fillStyle = '#51cf66'; ctx.fillRect(40, h - 30, ((t * 0.15) % 1) * (w - 80), 8); }
   });
   // two stacked curved ultrawides
   const curved = (y, tex) => {
@@ -350,9 +351,11 @@ function buildEditor(root, nav) {
       studioLights.forEach(({ face, spot }) => { spot.intensity = v ? 14 : 0; face.material.color.setHex(v ? 0xfffbf0 : 0x5c5f66); });
       timeline.redraw(0, v); preview.redraw(0, v);
     },
+    setMode(m) { mode = m === 'render' ? 'render' : 'edit'; },
     tick(t, dt) {
       particles.tick(dt);
-      leds.forEach((l, i) => l.material.color.setHSL(on ? (0.5 + 0.1 * Math.sin(t * 3 + i)) : 0.55, 0.8, on ? 0.4 + 0.25 * Math.abs(Math.sin(t * 6 + i * 0.7)) : 0.15));
+      const k = on && mode === 'render' ? 18 : 6; // render tower goes into overdrive while rendering
+      leds.forEach((l, i) => l.material.color.setHSL(on ? (0.5 + 0.1 * Math.sin(t * 3 + i)) : 0.55, 0.8, on ? 0.4 + 0.25 * Math.abs(Math.sin(t * k + i * 0.7)) : 0.15));
       if (!on) return;
       acc += dt; if (acc > 0.12) { acc = 0; timeline.redraw(t, true); preview.redraw(t, true); }
     },
@@ -612,8 +615,11 @@ export function buildOffice(scene) {
     else stations[agentKey]?.setActive(on);
   }
 
+  /** Activity-specific station effects (e.g. editor's render tower + "RENDERING" preview). */
+  function setActivity(agentKey, activity) { stations[agentKey]?.setMode?.(activity); }
+
   return {
-    root, nav, whiteboard, screening, spot, setWorking,
+    root, nav, whiteboard, screening, spot, setWorking, setActivity,
     findPath: (a, b) => nav.findPath(a, b),
     tick(t, dt) {
       for (const s of Object.values(stations)) s.tick(t, dt);

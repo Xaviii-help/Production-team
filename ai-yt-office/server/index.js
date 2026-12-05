@@ -1,15 +1,20 @@
 // AI YouTube Office – event bridge
-//  • POST /hooks/:event   ← Claude Code hooks (.claude/hooks/office-broadcast.mjs)
-//  • WS   /ws             → 3D office clients (normalized office events)
-//  • POST /api/pipeline   → runs the pipeline with the Claude Agent SDK
-//  • GET  /api/board      → parsed workspace/task_plan.md + progress tail
+//
+//  Claude Code hooks ──POST /api/hook-event──▶ mapHook() ──WS /ws──▶ 3D office
+//  3D UI "Run Pipeline" ──POST /api/run-pipeline──▶ spawn `claude -p --output-format stream-json`
+//                                                     ├─ hooks (project .claude/settings.json) → /api/hook-event  (movement)
+//                                                     └─ stdout stream-json → narration, token + cost counters
+//  workspace/task_plan.md ──fs.watch──▶ whiteboard + HUD stage tracker
 import express from 'express';
 import cors from 'cors';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { toSlim, mapHook, createMapperContext, deskOf } from '../shared/hookMapper.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -17,11 +22,14 @@ const WORKSPACE = path.join(PROJECT_ROOT, 'workspace');
 const PLAN = path.join(WORKSPACE, 'task_plan.md');
 const PROGRESS = path.join(WORKSPACE, 'progress.md');
 const PORT = Number(process.env.PORT || 3001);
+const HISTORY_MAX = 400;
 
-const DESKS = ['producer', 'editor', 'qa-reviewer', 'channel-manager'];
-const HISTORY_MAX = 300;
 const history = [];
 let seq = 0;
+let mapperCtx = createMapperContext();
+
+const clip = (s, n = 70) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+const relPath = (f) => { if (!f) return f; const r = path.relative(PROJECT_ROOT, path.resolve(PROJECT_ROOT, String(f))); return r.startsWith('..') ? String(f) : r.split(path.sep).join('/'); };
 
 // ───────────────────────────── broadcasting ─────────────────────────────
 const app = express();
@@ -45,64 +53,24 @@ wss.on('connection', (ws) => {
   ws.send(JSON.stringify({ kind: 'hello', ts: new Date().toISOString(), history, board: readBoard(), pipeline: pipelineState() }));
 });
 
-// ───────────────────────────── hook normalization ─────────────────────────────
-const relPath = (f) => { const r = path.relative(PROJECT_ROOT, path.resolve(PROJECT_ROOT, String(f))); return r.startsWith('..') ? String(f) : r; };
-const toDesk = (t) => (t && DESKS.includes(t) ? t : 'director');
-const base = (p) => (p ? path.basename(String(p)) : '');
-const clip = (s, n = 70) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-
-function summarizeTool(name, input = {}) {
-  switch (name) {
-    case 'Read': return `Reading ${base(input.file_path)}`;
-    case 'Write': return `Writing ${base(input.file_path)}`;
-    case 'Edit': case 'MultiEdit': return `Editing ${base(input.file_path)}`;
-    case 'Glob': return `Looking for ${clip(input.pattern, 40)}`;
-    case 'Grep': return `Searching "${clip(input.pattern, 40)}"`;
-    case 'Bash': return `$ ${clip(input.command, 60)}`;
-    case 'WebSearch': return `Googling "${clip(input.query, 50)}"`;
-    case 'WebFetch': return `Reading ${clip(input.url, 50)}`;
-    case 'Skill': return `Using skill ${input.skill || input.name || ''}`;
-    case 'Task': case 'Agent': return `Assigning ${input.subagent_type || 'agent'}: ${clip(input.description || input.prompt, 50)}`;
-    case 'TodoWrite': return 'Updating todo list';
-    default: return name;
+// ───────────────────────────── hooks → office actions ─────────────────────────────
+function ingest(slim) {
+  for (const evt of mapHook({ ...slim, target_file: relPath(slim.target_file) }, mapperCtx)) {
+    emit({ source: 'hook', ...evt, ts: new Date().toISOString() });
   }
 }
 
-function zoneHint(agent, name, input = {}) {
-  const cmd = String(input.command || '');
-  if (agent === 'qa-reviewer' && (/ffprobe|ffmpeg/.test(cmd) || /\.(jpg|png|mp4)$/i.test(String(input.file_path || '')))) return 'screening';
-  if (name === 'Task' || name === 'Agent' || name === 'TodoWrite') return 'whiteboard';
-  if (/task_plan\.md|progress\.md/.test(String(input.file_path || ''))) return 'whiteboard';
-  return 'desk';
-}
+// Slim payload from .claude/hooks/office-broadcast.mjs:
+//   { event, agent_id, agent_type, tool_name, target_file, summary, timestamp, ... }
+app.post('/api/hook-event', (req, res) => {
+  try { ingest(req.body || {}); } catch (e) { console.error('hook-event error:', e.message); }
+  res.json({ ok: true }); // always fast, never blocks Claude
+});
 
-function normalizeHook(event, p) {
-  const agent = toDesk(p.agent_type);
-  const common = { hookEvent: event, sessionId: p.session_id, agentId: p.agent_id };
-  switch (event) {
-    case 'SessionStart': return { ...common, kind: 'session_start', summary: `Session started (${p.source || 'startup'})` };
-    case 'UserPromptSubmit': return { ...common, kind: 'prompt', summary: clip(p.prompt, 120) };
-    case 'PreToolUse': {
-      const out = { ...common, kind: 'tool_start', agent, tool: p.tool_name, toolUseId: p.tool_use_id, summary: summarizeTool(p.tool_name, p.tool_input), zone: zoneHint(agent, p.tool_name, p.tool_input) };
-      if (p.tool_input?.file_path) out.file = relPath(p.tool_input.file_path);
-      if (p.tool_name === 'Skill') out.skill = p.tool_input?.skill || p.tool_input?.name;
-      if ((p.tool_name === 'Task' || p.tool_name === 'Agent') && p.tool_input?.subagent_type) out.target = toDesk(p.tool_input.subagent_type);
-      return out;
-    }
-    case 'PostToolUse': return { ...common, kind: 'tool_end', agent, tool: p.tool_name, toolUseId: p.tool_use_id, summary: `✓ ${summarizeTool(p.tool_name, p.tool_input)}` };
-    case 'PostToolUseFailure': return { ...common, kind: 'tool_end', agent, tool: p.tool_name, error: true, summary: `✗ ${summarizeTool(p.tool_name, p.tool_input)}` };
-    case 'SubagentStart': return { ...common, kind: 'agent_start', agent, summary: `${agent} sat down at the desk` };
-    case 'SubagentStop': return { ...common, kind: 'agent_stop', agent, summary: `${agent} handed off` };
-    case 'Notification': return { ...common, kind: 'notification', summary: clip(p.message, 120) };
-    case 'Stop': return { ...common, kind: 'stop', summary: 'Director finished the turn' };
-    default: return { ...common, kind: 'raw', summary: event };
-  }
-}
-
+// Legacy: raw hook stdin POSTed as-is (e.g. `curl --data-binary @- …/hooks/PreToolUse`).
 app.post('/hooks/:event', (req, res) => {
-  try { emit({ source: 'hook', ...normalizeHook(req.params.event, req.body || {}) }); }
-  catch (e) { console.error('hook error', e); }
-  res.json({ ok: true }); // never block Claude
+  try { ingest(toSlim({ hook_event_name: req.params.event, ...(req.body || {}) })); } catch (e) { console.error('hook error:', e.message); }
+  res.json({ ok: true });
 });
 
 // ───────────────────────────── board (task_plan.md) ─────────────────────────────
@@ -120,119 +88,184 @@ function readBoard() {
     }
   }
   const log = progress.split('\n').filter((l) => l.startsWith('- ')).slice(-8);
-  const projects = fs.existsSync(path.join(WORKSPACE, 'projects'))
-    ? fs.readdirSync(path.join(WORKSPACE, 'projects'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => ({
-        slug: d.name,
-        files: fs.readdirSync(path.join(WORKSPACE, 'projects', d.name)),
-      }))
+  const pdir = path.join(WORKSPACE, 'projects');
+  const projects = fs.existsSync(pdir)
+    ? fs.readdirSync(pdir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => ({ slug: d.name, files: fs.readdirSync(path.join(pdir, d.name)) }))
     : [];
   return { active, status, stages, log, projects };
 }
 
 let boardTimer;
 const pushBoard = () => { clearTimeout(boardTimer); boardTimer = setTimeout(() => emit({ kind: 'board', board: readBoard() }), 150); };
-try { fs.watch(WORKSPACE, { recursive: true }, pushBoard); }
-catch { setInterval(pushBoard, 3000); } // recursive watch unsupported → poll
+try { fs.watch(WORKSPACE, { recursive: true }, pushBoard); } catch { setInterval(pushBoard, 3000); }
 
 app.get('/api/board', (_req, res) => res.json(readBoard()));
 app.get('/api/history', (_req, res) => res.json(history));
 
-// ───────────────────────────── pipeline runner (Agent SDK) ─────────────────────────────
-let run = null; // { topic, startedAt, abort, tokens, cost }
-const pipelineState = () => (run ? { running: true, topic: run.topic, startedAt: run.startedAt, tokens: run.tokens, cost: run.cost } : { running: false });
+// ───────────────────────────── pipeline runs ─────────────────────────────
+let run = null; // { runner, topic, startedAt, stop(), tokens, cost }
+const pipelineState = () => (run ? { running: true, runner: run.runner, topic: run.topic, startedAt: run.startedAt, tokens: run.tokens, cost: run.cost } : { running: false });
 
-const ALLOWED_TOOLS = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Task', 'Agent', 'Skill', 'TodoWrite'];
-// Bash is allowed only when EVERY segment (split on ; && || | and newlines) starts with a safe media/inspection command.
+const pipelinePrompt = (topic, notes) => `Use the yt-pipeline-orchestrator skill to produce a YouTube video about: "${topic}".${notes ? `\nExtra notes from the user: ${notes}` : ''}
+Work only inside workspace/. Delegate each stage to the producer, editor, qa-reviewer and channel-manager subagents in order.`;
+
+/** Shared handler for stream-json (CLI) and SDK messages: narration, usage, result. Movement comes from hooks. */
+function makeStreamHandler(source) {
+  const taskAgents = new Map(); // tool_use_id of an Agent/Task call → desk, so subagent text is attributed correctly
+  return (m) => {
+    if (m.type === 'system' && m.subtype === 'init') {
+      emit({ kind: 'pipeline', status: 'init', source, summary: `Model ${m.model} · ${m.agents?.length ?? 0} agents · ${m.skills?.length ?? 0} skills` });
+    } else if (m.type === 'assistant') {
+      const desk = m.parent_tool_use_id ? taskAgents.get(m.parent_tool_use_id) || 'director' : 'director';
+      for (const block of m.message?.content || []) {
+        if (block.type === 'text' && block.text.trim()) emit({ kind: 'narration', source, agent: desk, summary: clip(block.text, 220) });
+        if (block.type === 'tool_use' && (block.name === 'Task' || block.name === 'Agent')) taskAgents.set(block.id, deskOf(block.input?.subagent_type));
+      }
+      const u = m.message?.usage;
+      if (u && run) {
+        run.tokens.input += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+        run.tokens.output += u.output_tokens || 0;
+        emit({ kind: 'usage', source, agent: desk, tokens: { ...run.tokens } });
+      }
+    } else if (m.type === 'result' && run) {
+      run.cost = m.total_cost_usd || 0;
+      run.gotResult = true;
+      emit({ kind: 'pipeline', source, status: m.subtype === 'success' && !m.is_error ? 'done' : 'error', cost: run.cost, tokens: run.tokens,
+        summary: m.subtype === 'success' ? clip(m.result, 300) : `Pipeline ended: ${m.subtype}` });
+    }
+  };
+}
+
+function startRun(runner, topic, stop) {
+  mapperCtx = createMapperContext();
+  run = { runner, topic, startedAt: Date.now(), stop, tokens: { input: 0, output: 0 }, cost: 0, gotResult: false };
+  emit({ kind: 'pipeline', status: 'started', summary: `Pipeline started (${runner}): ${topic}`, topic });
+}
+function endRun() { run = null; pushBoard(); }
+
+// ── Runner 1: headless Claude Code CLI (`claude -p --output-format stream-json`) ──
+const CLAUDE_BIN = process.env.CLAUDE_BIN || 'claude';
+const CLI_ALLOWED_TOOLS = [
+  'Read', 'Write', 'Edit', 'MultiEdit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Task', 'Agent', 'Skill', 'TodoWrite',
+  'Bash(cd:*)', 'Bash(ffmpeg:*)', 'Bash(ffprobe:*)', 'Bash(mkdir:*)', 'Bash(ls:*)', 'Bash(cat:*)', 'Bash(head:*)', 'Bash(wc:*)',
+  'Bash(command -v:*)', 'Bash(which:*)', 'Bash(bash render.sh)', 'Bash(bash ./render.sh)', 'Bash(chmod +x render.sh)',
+  'Bash(npx remotion:*)', 'Bash(espeak-ng:*)', 'Bash(say:*)',
+];
+// Windows needs a shell to run claude.cmd; quote every arg ourselves (user text never goes on the command line).
+const winQuote = (a) => (/[\s"()*&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
+
+function runPipelineCLI(topic, notes) {
+  const args = ['-p', '--output-format', 'stream-json', '--verbose',
+    '--permission-mode', process.env.PIPELINE_PERMISSION_MODE || 'acceptEdits',
+    '--allowedTools', ...CLI_ALLOWED_TOOLS];
+  if (process.env.PIPELINE_MODEL) args.push('--model', process.env.PIPELINE_MODEL);
+  if (process.env.PIPELINE_MAX_TURNS) args.push('--max-turns', process.env.PIPELINE_MAX_TURNS);
+  const isWin = process.platform === 'win32';
+
+  let child;
+  try {
+    child = spawn(CLAUDE_BIN, isWin ? args.map(winQuote) : args, {
+      cwd: PROJECT_ROOT, // loads .claude/settings.json (hooks), agents and skills
+      shell: isWin,
+      env: { ...process.env, OFFICE_HOOK_URL: `http://localhost:${PORT}/api/hook-event` },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    emit({ kind: 'pipeline', status: 'error', summary: `Could not start ${CLAUDE_BIN}: ${e.message}` });
+    return false;
+  }
+  startRun('cli', topic, () => { child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 3000).unref(); });
+  run.child = child;
+  // Prompt goes in on stdin, so no quoting/injection issues on any OS.
+  child.stdin.end(pipelinePrompt(topic, notes));
+
+  const onMessage = makeStreamHandler('cli');
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    if (!line.trim()) return;
+    try { onMessage(JSON.parse(line)); } catch { /* non-JSON line */ }
+  });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
+  child.on('error', (e) => {
+    emit({ kind: 'pipeline', status: 'error', summary: e.code === 'ENOENT' ? `"${CLAUDE_BIN}" not found. Install Claude Code (npm i -g @anthropic-ai/claude-code) or set CLAUDE_BIN.` : `claude failed: ${e.message}` });
+    endRun();
+  });
+  child.on('close', (code, signal) => {
+    if (!run || run.child !== child) return;
+    if (signal || run.stopping) emit({ kind: 'pipeline', status: 'stopped', summary: 'Pipeline stopped' });
+    else if (!run.gotResult) emit({ kind: 'pipeline', status: 'error', summary: `claude exited with code ${code}${stderr ? `: ${clip(stderr, 200)}` : ''}` });
+    endRun();
+  });
+  return true;
+}
+
+// ── Runner 2: Claude Agent SDK (in-process) ──
+const SDK_ALLOWED_TOOLS = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Task', 'Agent', 'Skill', 'TodoWrite'];
 const BASH_SAFE = /^(ffmpeg|ffprobe|mkdir|ls|cat|head|tail|wc|du|echo|printf|date|test|\[|true|which|command -v|cd|espeak-ng|espeak|say|bash\s+(\S*\/)?render\.sh|sh\s+(\S*\/)?render\.sh|chmod\s+\+x\s+(\S*\/)?render\.sh|\.\/render\.sh)(\s|$)/;
 const bashAllowed = (cmd) => {
-  if (/[`]|\$\(/.test(cmd)) return false; // no command substitution
+  if (/[`]|\$\(/.test(cmd)) return false;
   const parts = cmd.split(/\|\||&&|[;|\n]/).map((x) => x.trim()).filter(Boolean);
   return parts.length > 0 && parts.every((x) => BASH_SAFE.test(x) && !/\brm\b|\bsudo\b|\bcurl\b|\bwget\b/.test(x));
 };
 
-async function runPipeline(topic, notes) {
+async function runPipelineSDK(topic, notes) {
   let query;
   try { ({ query } = await import('@anthropic-ai/claude-agent-sdk')); }
-  catch (e) { emit({ kind: 'pipeline', status: 'error', summary: 'Claude Agent SDK not installed: cd server && npm install' }); run = null; return; }
-
+  catch { emit({ kind: 'pipeline', status: 'error', summary: 'Claude Agent SDK not installed: cd server && npm install' }); return; }
   const abortController = new AbortController();
-  run = { topic, startedAt: Date.now(), abort: abortController, tokens: { input: 0, output: 0 }, cost: 0 };
-  const taskAgents = new Map(); // tool_use_id of Task/Agent call → desk
-  emit({ kind: 'pipeline', status: 'started', summary: `Pipeline started: ${topic}`, topic });
-
-  const prompt = `Use the yt-pipeline-orchestrator skill to produce a YouTube video about: "${topic}".${notes ? `\nExtra notes from the user: ${notes}` : ''}
-Work only inside workspace/. Delegate each stage to the producer, editor, qa-reviewer and channel-manager subagents in order.`;
-
+  startRun('sdk', topic, () => abortController.abort());
+  const onMessage = makeStreamHandler('sdk');
   try {
-    const q = query({
-      prompt,
+    for await (const m of query({
+      prompt: pipelinePrompt(topic, notes),
       options: {
         cwd: PROJECT_ROOT,
-        settingSources: ['project'], // loads .claude/agents, skills and the broadcasting hooks
-        allowedTools: ALLOWED_TOOLS,
+        settingSources: ['project'],
+        allowedTools: SDK_ALLOWED_TOOLS,
         permissionMode: process.env.PIPELINE_PERMISSION_MODE || 'acceptEdits',
         abortController,
         ...(process.env.PIPELINE_MODEL ? { model: process.env.PIPELINE_MODEL } : {}),
         canUseTool: async (toolName, input) => {
-          if (ALLOWED_TOOLS.includes(toolName)) return { behavior: 'allow', updatedInput: input };
+          if (SDK_ALLOWED_TOOLS.includes(toolName)) return { behavior: 'allow', updatedInput: input };
           if (toolName === 'Bash' && bashAllowed(String(input.command || ''))) return { behavior: 'allow', updatedInput: input };
           emit({ kind: 'notification', summary: `Blocked ${toolName}: ${clip(input.command || JSON.stringify(input), 80)}` });
           return { behavior: 'deny', message: 'Not permitted in the office sandbox. Use ffmpeg/ffprobe/mkdir/ls or file tools inside workspace/.' };
         },
       },
-    });
-
-    for await (const m of q) {
-      if (m.type === 'system' && m.subtype === 'init') {
-        emit({ kind: 'pipeline', status: 'init', source: 'sdk', summary: `Model ${m.model} · ${m.agents?.length ?? 0} agents · ${m.skills?.length ?? 0} skills` });
-      } else if (m.type === 'assistant') {
-        const desk = m.parent_tool_use_id ? taskAgents.get(m.parent_tool_use_id) || 'director' : 'director';
-        for (const block of m.message?.content || []) {
-          if (block.type === 'text' && block.text.trim()) emit({ kind: 'narration', source: 'sdk', agent: desk, summary: clip(block.text, 220) });
-          if (block.type === 'tool_use' && (block.name === 'Task' || block.name === 'Agent')) taskAgents.set(block.id, toDesk(block.input?.subagent_type));
-        }
-        const u = m.message?.usage;
-        if (u) {
-          run.tokens.input += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-          run.tokens.output += u.output_tokens || 0;
-          emit({ kind: 'usage', source: 'sdk', agent: desk, tokens: { ...run.tokens } });
-        }
-      } else if (m.type === 'result') {
-        run.cost = m.total_cost_usd || 0;
-        emit({ kind: 'pipeline', source: 'sdk', status: m.subtype === 'success' ? 'done' : 'error', cost: run.cost, tokens: run.tokens,
-               summary: m.subtype === 'success' ? clip(m.result, 300) : `Pipeline ended: ${m.subtype}` });
-      }
-    }
+    })) onMessage(m);
   } catch (e) {
     emit({ kind: 'pipeline', status: abortController.signal.aborted ? 'stopped' : 'error', summary: abortController.signal.aborted ? 'Pipeline stopped' : `Pipeline error: ${clip(e.message, 200)}` });
-  } finally {
-    run = null;
-    pushBoard();
-  }
+  } finally { endRun(); }
 }
 
-app.post('/api/pipeline', (req, res) => {
-  const topic = String(req.body?.topic || '').trim();
-  if (!topic) return res.status(400).json({ error: 'topic is required' });
-  if (run) return res.status(409).json({ error: 'A pipeline is already running', pipeline: pipelineState() });
-  runPipeline(topic, String(req.body?.notes || '').trim());
-  res.json({ ok: true, pipeline: { running: true, topic } });
-});
+function startHandler(runner) {
+  return (req, res) => {
+    const topic = String(req.body?.topic || '').trim();
+    const notes = String(req.body?.notes || '').trim();
+    if (!topic) return res.status(400).json({ error: 'topic is required' });
+    if (topic.length > 500) return res.status(400).json({ error: 'topic is too long (max 500 chars)' });
+    if (run) return res.status(409).json({ error: 'A pipeline is already running', pipeline: pipelineState() });
+    if (runner === 'cli') { if (!runPipelineCLI(topic, notes)) return res.status(500).json({ error: 'could not spawn claude' }); }
+    else runPipelineSDK(topic, notes);
+    res.json({ ok: true, pipeline: pipelineState() });
+  };
+}
 
-app.post('/api/pipeline/stop', (_req, res) => {
+app.post('/api/run-pipeline', startHandler(process.env.PIPELINE_RUNNER === 'sdk' ? 'sdk' : 'cli')); // headless claude -p (default)
+app.post('/api/pipeline', startHandler('sdk')); // Agent SDK runner (kept for programmatic use)
+app.post(['/api/run-pipeline/stop', '/api/pipeline/stop'], (_req, res) => {
   if (!run) return res.json({ ok: true, running: false });
-  run.abort.abort();
+  run.stopping = true;
+  run.stop();
   res.json({ ok: true });
 });
+app.get(['/api/run-pipeline', '/api/pipeline'], (_req, res) => res.json(pipelineState()));
+app.get('/api/health', (_req, res) => res.json({ ok: true, clients: wss.clients.size, events: history.length, pipeline: pipelineState() }));
 
-app.get('/api/pipeline', (_req, res) => res.json(pipelineState()));
-app.get('/api/health', (_req, res) => res.json({ ok: true, clients: wss.clients.size, events: history.length }));
-
-// Serve the built client if present (npm run build in client/)
 const dist = path.join(PROJECT_ROOT, 'client', 'dist');
 if (fs.existsSync(dist)) app.use(express.static(dist));
 
 server.listen(PORT, () => {
   console.log(`🏢 AI YT Office bridge on http://localhost:${PORT}  (WS ws://localhost:${PORT}/ws)`);
-  console.log(`   project root: ${PROJECT_ROOT}`);
+  console.log(`   hooks → POST /api/hook-event   ·   UI runs → POST /api/run-pipeline (${CLAUDE_BIN} -p)`);
 });

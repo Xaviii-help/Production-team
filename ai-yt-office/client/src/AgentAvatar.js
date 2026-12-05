@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
+const ACTIVITY_LABEL = { research: '🔎 researching', work: '⌨️ typing', render: '🎞️ rendering', review: '👀 reviewing' };
+
 export const STATES = Object.freeze({ IDLE: 'IDLE', WALKING: 'WALKING', WORKING: 'WORKING', MEETING: 'MEETING', REVIEWING: 'REVIEWING' });
 const STATE_COLORS = { IDLE: 0x868e96, WALKING: 0x74c0fc, WORKING: 0x51cf66, MEETING: 0xfcc419, REVIEWING: 0xb197fc };
 const WALK_SPEED = 3.4; // units / s
@@ -51,6 +53,8 @@ export class AgentAvatar {
     this.path = [];
     this.pending = null; // {state, face, sit, onArrive}
     this.inMeeting = false;
+    this.started = false;   // true between SubagentStart and SubagentStop
+    this.activity = null;   // research | work | render | review (sub-pose while WORKING/REVIEWING)
     // inspector data
     this.currentTask = 'Hanging out in the breakroom';
     this.currentTool = null;
@@ -173,12 +177,24 @@ export class AgentAvatar {
     this.carryEl.classList.toggle('hidden', !artifact);
   }
 
+  /** Sub-pose while working, set by hook actions: research (Read/Grep/Glob), work (Write/Edit/Bash), render (ffmpeg/Remotion). */
+  setActivity(activity) {
+    this.activity = activity;
+    this.office.setActivity?.(this.key, activity);
+    this.updateTag();
+  }
+
+  updateTag() {
+    const working = this.state === STATES.WORKING || this.state === STATES.REVIEWING;
+    this.tagEl.querySelector('.st').textContent = working && this.activity ? `${this.state} · ${ACTIVITY_LABEL[this.activity]}` : this.state;
+  }
+
   setState(s) {
     const wasWorking = this.state === STATES.WORKING || this.state === STATES.REVIEWING;
     this.state = s;
     this.ring.material.color.setHex(STATE_COLORS[s]);
-    this.tagEl.querySelector('.st').textContent = s;
     this.tagEl.dataset.state = s;
+    this.updateTag();
     const working = s === STATES.WORKING || s === STATES.REVIEWING;
     if (working !== wasWorking) this.office.setWorking(this.key, working);
     this.onChange?.(this);
@@ -258,15 +274,24 @@ export class AgentAvatar {
   animatePose(dt) {
     const t = this.t, sit = this.sitAmount;
     const [lL, lR] = this.legs, [aL, aR] = this.arms;
-    let bodyY = 0, legSwing = 0, armL = 0, armR = 0, headYaw = 0, armRz = 0;
+    let bodyY = 0, legSwing = 0, armL = 0, armR = 0, headYaw = 0, armRz = 0, headPitch = 0;
     switch (this.state) {
       case STATES.WALKING:
         legSwing = Math.sin(t * 10) * 0.6; armL = -legSwing * 0.8; armR = legSwing * 0.8;
         bodyY = Math.abs(Math.sin(t * 10)) * 0.05;
         break;
-      case STATES.WORKING: // typing
-        armL = -1.1 + Math.sin(t * 22) * 0.12; armR = -1.1 + Math.sin(t * 22 + 1.7) * 0.12;
-        headYaw = Math.sin(t * 1.3) * 0.08;
+      case STATES.WORKING:
+        if (this.activity === 'research') { // reading the reference screen: hand on chin, slow scroll, head scanning
+          armL = -1.0 + Math.sin(t * 2) * 0.05; armR = -2.0; armRz = 0.45;
+          headYaw = Math.sin(t * 0.9) * 0.25; headPitch = 0.18;
+        } else if (this.activity === 'render') { // kicked off a render: quick bursts, then watching the progress bar
+          const burst = Math.sin(t * 0.8) > 0.3;
+          armL = -1.1 + (burst ? Math.sin(t * 26) * 0.14 : 0); armR = burst ? -1.1 + Math.sin(t * 26 + 1.7) * 0.14 : -0.5;
+          headYaw = Math.sin(t * 0.5) * 0.06; bodyY = burst ? 0 : Math.sin(t * 3) * 0.01;
+        } else { // typing
+          armL = -1.1 + Math.sin(t * 22) * 0.12; armR = -1.1 + Math.sin(t * 22 + 1.7) * 0.12;
+          headYaw = Math.sin(t * 1.3) * 0.08;
+        }
         break;
       case STATES.MEETING: // gesturing
         armL = Math.sin(t * 2.2) * 0.25 - 0.2; armR = -0.6 + Math.sin(t * 3.1) * 0.5;
@@ -286,6 +311,7 @@ export class AgentAvatar {
     lL.rotation.x = legSwing - sit * 1.45; lR.rotation.x = -legSwing - sit * 1.45;
     aL.rotation.x = armL; aR.rotation.x = armR; aR.rotation.z = armRz;
     this.head.rotation.y = headYaw;
+    this.head.rotation.x = headPitch;
     this.ring.scale.setScalar(this.isWorking ? 1 + Math.sin(t * 4) * 0.06 : 1);
   }
 }
