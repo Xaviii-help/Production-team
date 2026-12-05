@@ -1,0 +1,17 @@
+{
+  "name": "ai-yt-office-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337",
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "ws": "^8.23.1"
+  }
+}
