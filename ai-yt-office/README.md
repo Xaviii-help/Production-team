@@ -21,20 +21,20 @@ npm run dev          # server on :3001 + client on :5173
 
 Open **http://localhost:5173**.
 
-- **🎬 Simulate Pipeline**: plays the full 4-agent choreography locally. It makes no API calls and doesn't need the server. `http://localhost:5173/?demo` starts it automatically.
+- **🎬 Simulate Pipeline**: plays the full 4-agent choreography locally, including one QA fix loop (7/10 → Editor fix pass → 9/10 → Channel Manager). It makes no API calls and doesn't need the server. `http://localhost:5173/?demo` starts it automatically.
 - **▶ Run Pipeline**: the server starts `claude -p --output-format stream-json --verbose` in `ai-yt-office/` with the `yt-pipeline-orchestrator` skill for the topic in the top bar. You need the Claude Code CLI on PATH and logged in, or `ANTHROPIC_API_KEY`. Optional env vars: `CLAUDE_BIN`, `PIPELINE_MODEL`, `PIPELINE_MAX_TURNS`, `PIPELINE_PERMISSION_MODE` (default `acceptEdits`), and `PIPELINE_RUNNER=sdk` to use the Agent SDK instead.
 - **Interactive Claude Code**: run `claude` inside `ai-yt-office/` and say *"make a video about …"*. The project hooks animate the office the same way. If the server isn't running, the hooks exit silently and never block Claude.
 
-`ffmpeg`/`ffprobe` on PATH let the Editor render a real `draft.mp4` and let QA sample frames. Without them, the Editor writes `render.sh` and marks the render as *pending*.
+`ffmpeg`/`ffprobe` on PATH (and Node) let the Editor render a real `draft.mp4` and let QA scan it. Without ffmpeg the Editor reports *render pending*. A TTS engine (`espeak-ng`, macOS `say`, or Windows SAPI) is optional: without one the draft gets a placeholder speech-shaped tone so pacing and dead-air QA still work. Drop a real `voiceover.wav` in the project folder to use your own voice.
 
 ## The office
 
 | Zone | Agent | Landmarks | Output (in `workspace/projects/<slug>/`) |
 |---|---|---|---|
-| 1 · Strategy & Script | **Pia**, Producer (`producer`) | dual monitors, corkboard idea wall with red string, warm desk lamp | `research.md`, `script.md`, `package.md` |
-| 2 · Production & Render | **Eddie**, Editor (`editor`) | stacked curved ultrawide timeline monitors, LED render tower, softbox studio lights | `voiceover.md`, `edl.json`, `graphics/`, `render.sh`, `draft.mp4` |
-| 3 · Screening Room | **Quinn**, QA Reviewer (`qa-reviewer`) | glass room, couch facing a wall screen that glows and pulses while reviewing | `qa_report.md` (`VERDICT: PASS/FIX`) |
-| 4 · Publishing & Analytics | **Chen**, Channel Manager (`channel-manager`) | upload-staging terminal, standing analytics dashboard (CTR / AVD / retention) | `metadata.json`, `upload_checklist.md` (staged *private*, no upload) |
+| 1 · Strategy & Script | **Pia**, Producer (`producer`) | dual monitors, corkboard idea wall with red string, warm desk lamp | `research.md`, `package.md` (3 titles + thumbnail brief), `script.md` (beats), `edl.json` |
+| 2 · Production & Render | **Eddie**, Editor (`editor`) | stacked curved ultrawide timeline monitors, LED render tower, softbox studio lights | `draft.mp4`, `captions.srt`, `render_report.json` |
+| 3 · Screening Room | **Quinn**, QA Reviewer (`qa-reviewer`) | glass room, couch facing a wall screen that glows and pulses while reviewing | `qa/` (contact sheet, keyframes, waveform, metrics), `qa_report.md` (`SCORE: n/10`, `VERDICT: PASS/FIX`) |
+| 4 · Publishing & Analytics | **Chen**, Channel Manager (`channel-manager`) | upload-staging terminal, standing analytics dashboard (CTR / AVD / retention) | `metadata.json`, `upload_package/` (staged *private*, no upload) |
 | War Room | handoff meetings | whiteboard with stages and the `script.md → draft.mp4 → approved → staged` chain | — |
 | Breakroom | idle agents | coffee counter, bar table, vending fridge | — |
 
@@ -65,6 +65,32 @@ Each avatar has a colour, a role badge on chest and back (P / E / QA / CM), an a
 - Bottom: event feed filterable by agent, plus token and cost counters.
 - Rendering adapts the pixel ratio to hold about 60 FPS.
 
+## The pipeline (Part 4: skills & subagents)
+
+```
+Producer (Script & Package) ─▶ Editor (Render Draft) ─▶ QA Reviewer (Inspect Frames & Pacing) ─┬─▶ Channel Manager (SEO + Upload Package)
+                                      ▲                                                       │ score < 8/10 (once)
+                                      └───────────────────── fix pass ◀───────────────────────┘
+```
+
+The Director (`yt-pipeline-orchestrator`) keeps state in **files**, not context: `workspace/task_plan.md` (checklist, `qa_score:`, `qa_loops: 0/1`) and `workspace/progress.md` (one line per handoff). Re-running it on an unfinished slug resumes at the first unchecked stage. If QA scores below 8/10, the Editor gets **one** fix pass and QA re-screens. If it's still below 8, the Channel Manager packages it anyway with a `below-bar` warning and the status becomes `needs-human`.
+
+| Skill | Desk | Token-saving trick | Deterministic helper |
+|---|---|---|---|
+| `yt-pipeline-orchestrator` | Director | file-based plan; ≤3-line prompts per desk; checks files with Glob instead of reading them | — |
+| `yt-script-and-package` | Producer | lean SKILL.md, EDL schema in `reference/` read on demand | `scripts/validate_edl.mjs`: contiguity, hook ≤5s, caption chars/s, VO wpm, beat length |
+| `yt-video-production` | Editor | one command renders everything; reads `render_report.json`, not the video | `scripts/render_ffmpeg.mjs`: kinetic type, captions (Shorts safe zone), lower-thirds, progress bar, TTS or placeholder VO, `captions.srt`. Optional `remotion-template/` (React: `KineticText`, `AnimatedCaptions`, `LowerThird`, EDL-driven `calculateMetadata`) |
+| `yt-qa-screening` | QA Reviewer | one scan, then ≤3 image reads of composite sheets instead of dozens of frames | `scripts/qa_scan.mjs`: contact sheet, scene-cut keyframes, waveform, silence / black / freeze detection, loudness, auto-score /10 with timestamped `ISSUE [owner] mm:ss` lines |
+| `office-status-narration` | everyone | 2 lines per task, ≤80 chars | `[STATUS]: …` at start and completion → becomes the 3D speech bubble |
+
+Try the helpers by hand on any project folder:
+```bash
+node .claude/skills/yt-script-and-package/scripts/validate_edl.mjs workspace/projects/<slug>/edl.json
+node .claude/skills/yt-video-production/scripts/render_ffmpeg.mjs workspace/projects/<slug>   # --preview for half size
+node .claude/skills/yt-qa-screening/scripts/qa_scan.mjs workspace/projects/<slug>
+```
+The Remotion template type-checks against Remotion 4 but hasn't been render-tested yet. See `.claude/skills/yt-video-production/reference/remotion.md`.
+
 ## Hooks → office actions
 
 `.claude/settings.json` registers `PreToolUse`, `PostToolUse`, `SubagentStart`, `SubagentStop` and `Stop`. Each runs `.claude/hooks/office-broadcast.mjs`, which:
@@ -80,13 +106,13 @@ It's a tiny Node script rather than `curl` because the raw hook input can contai
 | `SubagentStart` | `to_desk` | avatar walks from the breakroom to its desk (via the War Room if a handoff is waiting for it) |
 | `PreToolUse` Read / Grep / Glob / WebSearch / WebFetch | `research` | `WORKING · 🔎 researching`: hand on chin, scanning the reference screen |
 | `PreToolUse` Write / Edit / Bash | `work` | `WORKING · ⌨️ typing` |
-| `PreToolUse` Bash with ffmpeg / ffprobe / Remotion / render.sh | `render` | `WORKING · 🎞️ rendering`: the Editor's tower LEDs go into overdrive and the preview shows RENDERING |
+| `PreToolUse` Bash with ffmpeg / ffprobe / Remotion / `render_ffmpeg` / `qa_scan` | `render` | `WORKING · 🎞️ rendering`: the Editor's tower LEDs go into overdrive and the preview shows RENDERING |
 | QA ffmpeg/ffprobe or reading frames/videos | `review` | `REVIEWING` in the Screening Room |
-| `SubagentStop` | `handoff` + `next_stage` | walks to the War Room carrying its artifact with a one-sentence handoff bubble (e.g. *"script.md, package.md done — over to the Editor."*). The Director announces the next stage and the next desk walks over to receive it, then waits at its desk until its own `SubagentStart`. |
+| `SubagentStop` | `handoff` + `next_stage` | walks to the War Room carrying its artifact. The bubble is the desk's final `[STATUS]:` line (e.g. *"edl.json OK · 11 beats · 57s → Editor"*), or a generated sentence if there isn't one. For QA, the server reads `SCORE: n/10` from the active project's `qa_report.md`: below 8 on the first pass sends Quinn to hand `qa_report.md · 7/10 FIX` back to the Editor. The Director announces the next stage and the next desk walks over to receive it, then waits at its desk until its own `SubagentStart`. |
 | `PreToolUse` Agent/Task (main session) | `dispatch` | Director bubble at the whiteboard: "Assigning …" |
 | `Stop` | `turn_end` | Director's final bubble |
 
-The `claude -p` stream-json output adds the extras hooks don't carry: narration bubbles, token and cost counters, and the final result.
+The `claude -p` stream-json output adds the extras hooks don't carry: narration bubbles (the `[STATUS]:` line when there is one), token and cost counters, and the final result.
 
 ## Layout
 ```
@@ -118,4 +144,4 @@ client/src/uiOverlay.js          HUD, stage tracker, roster, inspector, event/to
 `npm run test:hook` sends a fake hook event through the real hook script, so you can check that the bridge works.
 
 ## Safety
-CLI runs use `--permission-mode acceptEdits` and an explicit `--allowedTools` list. In headless mode, anything not on the list is refused automatically, never prompted. The prompt goes in on stdin, so the topic text never touches a shell. SDK runs use `acceptEdits` plus a `canUseTool` gate. File and web tools are allowed. Bash is allowed only when **every** segment of the command starts with a safe media or inspection command (`ffmpeg`, `ffprobe`, `mkdir`, `ls`, `cat`, `render.sh`, …). Command substitution, `rm`, `sudo`, `curl` and `wget` are denied. Nothing is uploaded to YouTube: the Channel Manager only stages metadata.
+CLI runs use `--permission-mode acceptEdits` and an explicit `--allowedTools` list. In headless mode, anything not on the list is refused automatically, never prompted. The prompt goes in on stdin, so the topic text never touches a shell. SDK runs use `acceptEdits` plus a `canUseTool` gate. File and web tools are allowed. Bash is allowed only when **every** segment of the command starts with a safe media or inspection command (`ffmpeg`, `ffprobe`, `mkdir`, `ls`, `cat`, `render.sh`, the three skill scripts, …). Command substitution, `rm`, `sudo`, `curl` and `wget` are denied. Nothing is uploaded to YouTube: the Channel Manager only stages metadata.

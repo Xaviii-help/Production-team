@@ -6,6 +6,7 @@
 //   Breakroom ☕          Editor desk + render tower (Zone 2)           Channel desk + analytics wall (Zone 4)
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { DEFAULT_STAGES } from '../../shared/hookMapper.js';
 
 const ROOM = { x0: -15, z0: -10, w: 30, d: 20 };
 const CELL = 0.5;
@@ -472,8 +473,8 @@ function buildWarRoom(root, nav) {
     ctx.fillStyle = '#1c7ed6'; ctx.font = 'bold 50px system-ui'; ctx.textAlign = 'left';
     ctx.fillText('🧭 WAR ROOM · PIPELINE', 40, 66);
     ctx.fillStyle = '#495057'; ctx.font = '30px system-ui';
-    ctx.fillText(`project: ${data.active}   ·   status: ${data.status}`, 40, 112);
-    const stages = data.stages.length ? data.stages : ['Research', 'Script & Package', 'Production', 'QA', 'Publish Staging'].map((n) => ({ name: n, done: false }));
+    ctx.fillText(`project: ${data.active}   ·   status: ${data.status}${data.qaLoops ? `   ·   fix loops: ${data.qaLoops}` : ''}`, 40, 112);
+    const stages = data.stages.length ? data.stages : DEFAULT_STAGES.map((n) => ({ name: n, done: false }));
     const sw = (w - 80) / stages.length;
     stages.forEach((s, k) => {
       const x = 40 + k * sw;
@@ -484,7 +485,7 @@ function buildWarRoom(root, nav) {
     });
     // artifact handoff chain
     const done = (n) => stages.find((s) => s.name.startsWith(n))?.done;
-    const chain = [['script.md', done('Script')], ['draft.mp4', done('Production')], ['approved', done('QA')], ['staged', done('Publish')]];
+    const chain = [['edl.json', done('Script')], ['draft.mp4', done('Render')], [data.qaScore != null ? `QA ${data.qaScore}/10` : 'QA', done('QA')], ['upload_package', done('Upload')]];
     ctx.textAlign = 'left'; ctx.font = 'bold 32px ui-monospace, monospace';
     let x = 40;
     chain.forEach(([name, ok], i) => {

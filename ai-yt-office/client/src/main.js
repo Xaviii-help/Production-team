@@ -178,20 +178,30 @@ function startDesk(a) {
 }
 
 /** SubagentStop: carry the artifact to the War Room with a one-sentence handoff bubble; wait ≤15 s for the next desk. */
-function finish(a, sentence) {
+function finish(a, sentence, artifact = a.def.artifact) {
   if (handoff && !handoff.to) { clearTimeout(handoff.timer); handoff.from.inMeeting = false; handoff.from.carry(null); handoff.from.goHome(); }
   a.started = false;
   a.inMeeting = true;
   a.setActivity(null);
-  a.currentTask = sentence || `Handing off ${a.def.artifact}`;
-  a.carry(a.def.artifact);
-  a.say(sentence || `Done! Taking ${a.def.artifact} to the War Room`, 4500);
-  const h = { from: a, artifact: a.def.artifact, fromHere: false, to: null, toHere: false };
+  a.currentTask = sentence || `Handing off ${artifact}`;
+  a.carry(artifact);
+  a.say(sentence || `Done! Taking ${artifact} to the War Room`, 4500);
+  const h = { from: a, artifact, fromHere: false, to: null, toHere: false };
   h.timer = later(15000, () => {
     if (handoff === h && !h.to) { handoff = null; a.inMeeting = false; a.carry(null); a.goHome(); }
   });
   handoff = h;
   a.goTo('whiteboard', STATES.MEETING, { onArrive: () => { if (handoff === h) { h.fromHere = true; tryExchange(); } } });
+}
+
+/** What the finishing desk carries to the War Room (QA loop aware). */
+function artifactFor(a, e) {
+  if (a.key === 'qa-reviewer' && e.qaScore != null) {
+    if (e.next === 'editor') return `qa_report.md · ${e.qaScore}/10 FIX`;
+    return e.belowBar ? `⚠ below-bar ${e.qaScore}/10` : `approved ✅ ${e.qaScore}/10`;
+  }
+  if (a.key === 'editor' && a.fixPass) { a.fixPass = false; return 'draft.mp4 (fix pass)'; }
+  return a.def.artifact;
 }
 
 const ACTIVITY_ACTIONS = new Set(['research', 'work', 'render', 'review', 'skill']);
@@ -251,11 +261,12 @@ function handle(e) {
       break;
 
     case 'handoff':
-      if (a) finish(a, e.summary);
+      if (a) finish(a, e.summary, artifactFor(a, e));
       break;
 
     case 'next_stage':
       office.whiteboard.say(e.summary, 4500);
+      if (e.loop && agents.editor) agents.editor.fixPass = true;
       if (e.next && agents[e.next]) later(700, () => receive(agents[e.next]));
       break;
 

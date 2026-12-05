@@ -10,7 +10,10 @@
       "Bash(mkdir:*)",
       "Bash(ls:*)",
       "WebSearch",
-      "WebFetch"
+      "WebFetch",
+      "Bash(node .claude/skills/yt-script-and-package/scripts/validate_edl.mjs:*)",
+      "Bash(node .claude/skills/yt-video-production/scripts/render_ffmpeg.mjs:*)",
+      "Bash(node .claude/skills/yt-qa-screening/scripts/qa_scan.mjs:*)"
     ]
   },
   "hooks": {

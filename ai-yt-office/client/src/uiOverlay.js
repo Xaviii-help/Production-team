@@ -1,5 +1,6 @@
 // HUD: topic launcher (live + simulate), stage tracker, roster, slide-out Agent Inspector, event/token feed, FPS.
 import { AGENT_DEFS } from './AgentAvatar.js';
+import { DEFAULT_STAGES } from '../../shared/hookMapper.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
@@ -85,11 +86,11 @@ export class UIOverlay {
   }
 
   renderStages(board) {
-    const names = board.stages?.length ? board.stages : ['Research', 'Script & Package', 'Production', 'QA', 'Publish Staging'].map((name) => ({ name, done: false }));
+    const names = board.stages?.length ? board.stages : DEFAULT_STAGES.map((name) => ({ name, done: false }));
     const cur = board.active !== 'none' ? names.findIndex((s) => !s.done) : -1;
     this.$('stages').innerHTML = `
       <div class="muted">project</div><div class="proj">${esc(board.active)}</div>
-      <div class="muted">status: <b>${esc(board.status)}</b></div>
+      <div class="muted">status: <b>${esc(board.status)}</b>${board.qaScore != null ? ` · QA <b>${esc(board.qaScore)}/10</b>` : ''}${board.qaLoops ? ` · loops ${esc(board.qaLoops)}` : ''}</div>
       <ul>${names.map((s, k) => `<li class="${s.done ? 'done' : k === cur ? 'current' : ''}">${s.done ? '✔' : k === cur ? '◉' : '○'} ${esc(s.name)}</li>`).join('')}</ul>`;
   }
 

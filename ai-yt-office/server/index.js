@@ -14,7 +14,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { toSlim, mapHook, createMapperContext, deskOf } from '../shared/hookMapper.js';
+import { toSlim, mapHook, createMapperContext, deskOf, statusLine, qaScoreOf, DEFAULT_STAGES } from '../shared/hookMapper.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -54,7 +54,21 @@ wss.on('connection', (ws) => {
 });
 
 // ───────────────────────────── hooks → office actions ─────────────────────────────
+/** QA loop: the score lives in the active project's qa_report.md ("SCORE: 7/10"); hooks don't carry it. */
+function readQaScore() {
+  try {
+    const plan = fs.readFileSync(PLAN, 'utf8');
+    const active = (plan.match(/^active:\s*(.+)$/m) || [])[1]?.trim();
+    if (!active || active === 'none') return null;
+    return qaScoreOf(fs.readFileSync(path.join(WORKSPACE, 'projects', active, 'qa_report.md'), 'utf8').slice(0, 400));
+  } catch { return null; }
+}
+
 function ingest(slim) {
+  if (slim.event === 'SubagentStop' && slim.agent_type === 'qa-reviewer' && slim.qa_score == null) {
+    const q = readQaScore();
+    if (q != null) slim = { ...slim, qa_score: q };
+  }
   for (const evt of mapHook({ ...slim, target_file: relPath(slim.target_file) }, mapperCtx)) {
     emit({ source: 'hook', ...evt, ts: new Date().toISOString() });
   }
@@ -78,12 +92,14 @@ function readBoard() {
   const plan = fs.existsSync(PLAN) ? fs.readFileSync(PLAN, 'utf8') : '';
   const progress = fs.existsSync(PROGRESS) ? fs.readFileSync(PROGRESS, 'utf8') : '';
   const active = (plan.match(/^active:\s*(.+)$/m) || [])[1]?.trim() || 'none';
-  let stages = ['Research', 'Script & Package', 'Production', 'QA', 'Publish Staging'].map((name) => ({ name, done: false }));
-  let status = 'idle';
+  let stages = DEFAULT_STAGES.map((name) => ({ name, done: false }));
+  let status = 'idle', qaScore = null, qaLoops = null;
   if (active !== 'none') {
     const block = plan.split(/^## /m).find((b) => b.startsWith(active));
     if (block) {
       status = (block.match(/^status:\s*(.+)$/m) || [])[1]?.trim() || 'in-progress';
+      qaScore = (block.match(/^qa_score:\s*([\d.]+)/m) || [])[1] ?? null;
+      qaLoops = (block.match(/^qa_loops:\s*(\S+)/m) || [])[1] ?? null;
       stages = [...block.matchAll(/^- \[( |x|X)\] (.+)$/gm)].map((m) => ({ name: m[2].trim(), done: m[1] !== ' ' }));
     }
   }
@@ -92,7 +108,7 @@ function readBoard() {
   const projects = fs.existsSync(pdir)
     ? fs.readdirSync(pdir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => ({ slug: d.name, files: fs.readdirSync(path.join(pdir, d.name)) }))
     : [];
-  return { active, status, stages, log, projects };
+  return { active, status, stages, log, projects, qaScore, qaLoops };
 }
 
 let boardTimer;
@@ -107,7 +123,7 @@ let run = null; // { runner, topic, startedAt, stop(), tokens, cost }
 const pipelineState = () => (run ? { running: true, runner: run.runner, topic: run.topic, startedAt: run.startedAt, tokens: run.tokens, cost: run.cost } : { running: false });
 
 const pipelinePrompt = (topic, notes) => `Use the yt-pipeline-orchestrator skill to produce a YouTube video about: "${topic}".${notes ? `\nExtra notes from the user: ${notes}` : ''}
-Work only inside workspace/. Delegate each stage to the producer, editor, qa-reviewer and channel-manager subagents in order.`;
+Work only inside workspace/. Delegate each stage to the producer, editor, qa-reviewer and channel-manager subagents in order; if QA scores below 8/10, send it back to the editor once, then re-screen.`;
 
 /** Shared handler for stream-json (CLI) and SDK messages: narration, usage, result. Movement comes from hooks. */
 function makeStreamHandler(source) {
@@ -118,7 +134,11 @@ function makeStreamHandler(source) {
     } else if (m.type === 'assistant') {
       const desk = m.parent_tool_use_id ? taskAgents.get(m.parent_tool_use_id) || 'director' : 'director';
       for (const block of m.message?.content || []) {
-        if (block.type === 'text' && block.text.trim()) emit({ kind: 'narration', source, agent: desk, summary: clip(block.text, 220) });
+        if (block.type === 'text' && block.text.trim()) {
+          // office-status-narration: prefer the crisp `[STATUS]: …` line for the 3D bubble.
+          const st = statusLine(block.text);
+          emit({ kind: 'narration', source, agent: desk, status: !!st, summary: st || clip(block.text, 160) });
+        }
         if (block.type === 'tool_use' && (block.name === 'Task' || block.name === 'Agent')) taskAgents.set(block.id, deskOf(block.input?.subagent_type));
       }
       const u = m.message?.usage;
@@ -150,6 +170,10 @@ const CLI_ALLOWED_TOOLS = [
   'Bash(cd:*)', 'Bash(ffmpeg:*)', 'Bash(ffprobe:*)', 'Bash(mkdir:*)', 'Bash(ls:*)', 'Bash(cat:*)', 'Bash(head:*)', 'Bash(wc:*)',
   'Bash(command -v:*)', 'Bash(which:*)', 'Bash(bash render.sh)', 'Bash(bash ./render.sh)', 'Bash(chmod +x render.sh)',
   'Bash(npx remotion:*)', 'Bash(espeak-ng:*)', 'Bash(say:*)',
+  // Part 4 skill scripts (deterministic helpers — cheaper than hand-written ffmpeg graphs)
+  'Bash(node .claude/skills/yt-script-and-package/scripts/validate_edl.mjs:*)',
+  'Bash(node .claude/skills/yt-video-production/scripts/render_ffmpeg.mjs:*)',
+  'Bash(node .claude/skills/yt-qa-screening/scripts/qa_scan.mjs:*)',
 ];
 // Windows needs a shell to run claude.cmd; quote every arg ourselves (user text never goes on the command line).
 const winQuote = (a) => (/[\s"()*&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
@@ -201,7 +225,7 @@ function runPipelineCLI(topic, notes) {
 
 // ── Runner 2: Claude Agent SDK (in-process) ──
 const SDK_ALLOWED_TOOLS = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Task', 'Agent', 'Skill', 'TodoWrite'];
-const BASH_SAFE = /^(ffmpeg|ffprobe|mkdir|ls|cat|head|tail|wc|du|echo|printf|date|test|\[|true|which|command -v|cd|espeak-ng|espeak|say|bash\s+(\S*\/)?render\.sh|sh\s+(\S*\/)?render\.sh|chmod\s+\+x\s+(\S*\/)?render\.sh|\.\/render\.sh)(\s|$)/;
+const BASH_SAFE = /^(node\s+\.claude\/skills\/yt-[a-z-]+\/scripts\/(validate_edl|render_ffmpeg|qa_scan)\.mjs|ffmpeg|ffprobe|mkdir|ls|cat|head|tail|wc|du|echo|printf|date|test|\[|true|which|command -v|cd|espeak-ng|espeak|say|bash\s+(\S*\/)?render\.sh|sh\s+(\S*\/)?render\.sh|chmod\s+\+x\s+(\S*\/)?render\.sh|\.\/render\.sh)(\s|$)/;
 const bashAllowed = (cmd) => {
   if (/[`]|\$\(/.test(cmd)) return false;
   const parts = cmd.split(/\|\||&&|[;|\n]/).map((x) => x.trim()).filter(Boolean);

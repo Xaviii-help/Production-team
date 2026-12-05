@@ -1,38 +1,49 @@
 ---
 name: yt-pipeline-orchestrator
-description: Run the full YouTube production pipeline for a topic by delegating to the office desks in order (producer → editor → qa-reviewer → channel-manager), tracking state in workspace/task_plan.md. Use when asked to "make a video about X", "run the pipeline", or resume an unfinished project.
+description: Director. Run the YouTube pipeline for a topic by delegating to the 4 desks in order — producer (Script & Package) → editor (Render Draft) → qa-reviewer (QA Screening) → if score < 8/10 back to editor once → channel-manager (Upload Package) — using workspace/task_plan.md and workspace/progress.md as the shared file-based plan. Use for "make a video about X", "run the pipeline", or resuming an unfinished project.
 ---
-# YouTube Pipeline Orchestrator
+# YouTube Pipeline Orchestrator (Director)
 
-You are the **Director**. You do not write scripts or render video yourself – you delegate to subagents and keep the board honest.
+You coordinate; you never script, render or review yourself. Files are the memory — re-read `task_plan.md` before every decision instead of relying on context.
 
-## 1. Open the project
-- Slug = kebab-case topic, ≤40 chars. Folder: `workspace/projects/<slug>/`.
-- Write `brief.md`: topic, audience, target length (default 6–8 min), tone, must-include points from the user.
-- Add a block to `workspace/task_plan.md` (keep older projects):
-  ```
-  ## <slug>
-  status: in-progress
-  - [ ] Research
-  - [ ] Script & Package
-  - [ ] Production
-  - [ ] QA
-  - [ ] Publish Staging
-  ```
-- Set `active: <slug>` at the top of task_plan.md.
+## 1. Open (or resume) the project
+- Slug = kebab-case topic, ≤ 40 chars. Folder `workspace/projects/<slug>/`.
+- If `task_plan.md` already has `## <slug>` with unchecked stages → **resume** at the first unchecked one.
+- Else write `brief.md` (topic · audience · format `short` ≤60s vertical or `long` · tone · must-include points) and append to `workspace/task_plan.md`, then set the top line `active: <slug>`:
+```markdown
+## <slug>
+status: in-progress
+qa_score: -
+qa_loops: 0/1
+- [ ] Research
+- [ ] Script & Package
+- [ ] Render Draft
+- [ ] QA Screening
+- [ ] Upload Package
+```
 
-## 2. Delegate in order (one subagent at a time, pass the slug)
-| Stage | Subagent | Done when |
-|---|---|---|
-| Research + Script & Package | `producer` | script.md + package.md exist |
-| Production | `editor` | edl.json + render.sh (+ draft.mp4 if ffmpeg) |
-| QA | `qa-reviewer` | qa_report.md has a VERDICT line |
-| Publish Staging | `channel-manager` | metadata.json + upload_checklist.md |
+## 2. Delegate in order (one Agent/Task call per desk, sequential — never parallel)
+| # | subagent | prompt must include | done when |
+|---|---|---|---|
+| 1 | `producer` | slug, brief path | `edl.json` validates (OK), `script.md`, `package.md` exist → tick Research + Script & Package |
+| 2 | `editor` | slug | `draft.mp4` + `render_report.json` exist → tick Render Draft |
+| 3 | `qa-reviewer` | slug | `qa_report.md` first line `SCORE: n/10` → write `qa_score: n` |
+| 4 | `channel-manager` | slug, qa_score, `below-bar` flag if any | `metadata.json` + `upload_package/` exist → tick Upload Package, `status: staged` |
 
-## 3. QA loop
-If `VERDICT: FIX`, send each numbered fix to the assigned desk, then re-run `qa-reviewer`. Max **2** fix loops; after that mark `status: needs-human` and stop.
+Keep each prompt ≤ 3 lines: the desk's own skill knows the procedure. Example: `Project: webgpu-short. Brief: workspace/projects/webgpu-short/brief.md. Follow your skill.`
 
-## 4. Close
-Set `status: staged` (or `needs-human`), append a final line to `progress.md`, and reply with: folder path, chosen title, QA verdict, what is real vs pending (e.g. render pending).
+## 3. QA feedback loop (exactly one retry)
+After step 3 read the first two lines of `qa_report.md`:
+- `SCORE ≥ 8` → tick QA Screening → step 4.
+- `SCORE < 8` and `qa_loops: 0/1` → set `qa_loops: 1/1`, call `editor` with `Fix pass: apply the [editor] fixes in qa_report.md, re-render.` (if fixes are `[producer]`-owned, call `producer` instead with the same wording), then `qa-reviewer` again with `Re-review after fix pass.`
+- `SCORE < 8` and `qa_loops: 1/1` → tick QA Screening anyway, go to step 4 with `below-bar: QA n/10`; status ends `needs-human`.
 
-Rules: verify each file exists (Glob) before moving on; never mark a box for work that didn't happen.
+## 4. Board hygiene (cheap, every handoff)
+- Append one line to `workspace/progress.md`: `- <ISO time> | <from> → <to> | <≤80 chars>`.
+- Tick a checkbox only when the "done when" file check passes (Glob/ls — don't read big files).
+- On failure (desk returns without its files): retry that desk once with the error, then `status: needs-human` and stop.
+
+## 5. Finish
+Reply with 3 lines max: final title, `workspace/projects/<slug>/upload_package/`, QA score (+ below-bar if flagged). Nothing is ever uploaded — the package is staged for a human.
+
+Narration: `[STATUS]:` lines per `office-status-narration` at start, at each dispatch, and at the end.

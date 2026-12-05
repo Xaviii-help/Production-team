@@ -24,7 +24,7 @@ export const AGENT_DEFS = {
   },
   'channel-manager': {
     name: 'Chen', role: 'Channel Manager', zone: 'Zone 4 · Publishing & Analytics', badge: 'CM', color: 0x51cf66, hair: 0x3b2a20, accessory: 'cap',
-    workState: 'WORKING', skill: 'office-status-narration', artifact: 'metadata.json',
+    workState: 'WORKING', skill: 'office-status-narration', artifact: 'upload_package/',
   },
 };
 

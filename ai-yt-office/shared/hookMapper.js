@@ -8,15 +8,29 @@
 export const DESKS = ['producer', 'editor', 'qa-reviewer', 'channel-manager'];
 export const DESK_NAMES = { producer: 'Producer', editor: 'Editor', 'qa-reviewer': 'QA Reviewer', 'channel-manager': 'Channel Manager', director: 'Director' };
 export const NEXT_DESK = { producer: 'editor', editor: 'qa-reviewer', 'qa-reviewer': 'channel-manager', 'channel-manager': null };
-export const STAGE_OF = { producer: 'Script & Package', editor: 'Production', 'qa-reviewer': 'QA', 'channel-manager': 'Publish Staging' };
+export const STAGE_OF = { producer: 'Script & Package', editor: 'Render Draft', 'qa-reviewer': 'QA Screening', 'channel-manager': 'Upload Package' };
+/** Checklist in workspace/task_plan.md (yt-pipeline-orchestrator). Server, whiteboard, HUD and simulator all use this. */
+export const DEFAULT_STAGES = ['Research', 'Script & Package', 'Render Draft', 'QA Screening', 'Upload Package'];
+export const QA_PASS = 8;     // score out of 10
+export const QA_MAX_LOOPS = 1; // one fix pass back to the Editor
 
 const RESEARCH_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'LS', 'NotebookRead']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const DISPATCH_TOOLS = new Set(['Task', 'Agent']);
-const RENDER_RE = /\b(ffmpeg|ffprobe|remotion|render\.sh|espeak(-ng)?|say)\b/;
+const RENDER_RE = /\b(ffmpeg|ffprobe|remotion|render\.sh|render_ffmpeg|qa_scan|espeak(-ng)?|say)\b/;
 
 const basename = (p) => String(p ?? '').split(/[\\/]/).pop();
 const clip = (s, n = 80) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+/** `[STATUS]: …` line (office-status-narration skill) → bubble text, ≤80 chars. */
+export function statusLine(text) {
+  const m = String(text ?? '').match(/\[STATUS\]:?\s*([^\n]+)/i);
+  return m ? clip(m[1].replace(/\*\*|`/g, ''), 80) : null;
+}
+/** "SCORE: 7/10" or "QA 7/10" → 7 */
+export function qaScoreOf(text) {
+  const m = String(text ?? '').match(/SCORE:\s*(\d+(?:\.\d+)?)\s*\/\s*10/i) || String(text ?? '').match(/\bQA\b[^\d\n]{0,12}(\d+(?:\.\d+)?)\s*\/\s*10/i);
+  return m ? Number(m[1]) : null;
+}
 export const deskOf = (t) => (t && DESKS.includes(t) ? t : 'director');
 
 export function summarizeTool(name, input = {}) {
@@ -54,15 +68,21 @@ export function toSlim(raw = {}) {
   if (raw.tool_name === 'Skill') slim.skill = input.skill || input.name || null;
   if (DISPATCH_TOOLS.has(raw.tool_name)) slim.subagent_type = input.subagent_type || null;
   if (raw.hook_event_name === 'PostToolUseFailure' || raw.tool_response?.is_error) slim.is_error = true;
-  if (raw.hook_event_name === 'Stop' || raw.hook_event_name === 'SubagentStop') slim.summary = clip(raw.last_assistant_message || '', 160);
+  if (raw.hook_event_name === 'Stop' || raw.hook_event_name === 'SubagentStop') {
+    const msg = raw.last_assistant_message || '';
+    slim.summary = clip(msg, 160);
+    const st = statusLine(msg);
+    if (st) slim.status = st;
+    const q = qaScoreOf(msg);
+    if (q != null) slim.qa_score = q;
+  }
   return slim;
 }
 
 /** Per-run memory so handoff sentences can name what a desk actually produced. */
-export function createMapperContext() { return { files: {} }; }
+export function createMapperContext() { return { files: {}, qaLoops: 0 }; }
 
-function handoffSentence(agent, files, given) {
-  const next = NEXT_DESK[agent];
+function handoffSentence(agent, files, given, next = NEXT_DESK[agent]) {
   const made = [...new Set(files)].slice(-3).map(basename);
   if (!made.length && given) return clip(String(given).split(/(?<=[.!?])\s/)[0], 110); // first sentence of the agent's last message
   const what = made.length ? made.join(', ') : 'my part';
@@ -86,11 +106,29 @@ export function mapHook(slim, ctx = createMapperContext()) {
 
     case 'SubagentStop': {
       if (agent === 'director') return [{ ...base, kind: 'agent_stop', action: 'director', summary: 'A helper agent finished' }];
-      const sentence = handoffSentence(agent, ctx.files[agent] || [], slim.summary);
-      const next = NEXT_DESK[agent];
-      const out = [{ ...base, kind: 'agent_stop', action: 'handoff', summary: sentence, next }];
-      out.push({ ...base, agent: 'director', kind: 'stage', action: 'next_stage', from: agent, next, stageDone: STAGE_OF[agent],
-        summary: next ? `${DESK_NAMES[agent]} finished ${STAGE_OF[agent]}. Next up: ${DESK_NAMES[next]}.` : `${DESK_NAMES[agent]} finished ${STAGE_OF[agent]}.` });
+      let next = NEXT_DESK[agent];
+      let sentence = slim.status || handoffSentence(agent, ctx.files[agent] || [], slim.summary, next);
+      let stageSay = next ? `${DESK_NAMES[agent]} finished ${STAGE_OF[agent]}. Next up: ${DESK_NAMES[next]}.` : `${DESK_NAMES[agent]} finished ${STAGE_OF[agent]}.`;
+      const extra = {};
+      if (agent === 'qa-reviewer') {
+        // QA feedback loop: score < 8 → back to the Editor once, then on to the Channel Manager regardless.
+        const score = slim.qa_score ?? qaScoreOf(slim.status || slim.summary);
+        extra.qaScore = score;
+        if (score != null && score < QA_PASS && ctx.qaLoops < QA_MAX_LOOPS) {
+          ctx.qaLoops++;
+          next = 'editor';
+          extra.loop = ctx.qaLoops;
+          if (!slim.status) sentence = `Score ${score}/10 — back to the Editor for one fix pass.`;
+          stageSay = `QA scored ${score}/10 (bar is ${QA_PASS}). Editor: one fix pass, then QA re-screens.`;
+        } else if (score != null) {
+          extra.belowBar = score < QA_PASS;
+          stageSay = score < QA_PASS
+            ? `QA ${score}/10 after the fix pass — packaging anyway, flagged below-bar.`
+            : `QA passed at ${score}/10. Next up: ${DESK_NAMES[next]}.`;
+        }
+      }
+      const out = [{ ...base, kind: 'agent_stop', action: 'handoff', summary: sentence, next, ...extra }];
+      out.push({ ...base, agent: 'director', kind: 'stage', action: 'next_stage', from: agent, next, stageDone: extra.loop ? null : STAGE_OF[agent], summary: stageSay, ...extra });
       return out;
     }
 
@@ -115,6 +153,7 @@ export function mapHook(slim, ctx = createMapperContext()) {
       return [{ ...base, kind: 'tool_end', action: 'tool_done', error: !!slim.is_error, toolUseId: slim.tool_use_id, summary: `${slim.is_error ? '✗' : '✓'} ${slim.summary}` }];
 
     case 'Stop':
+      ctx.qaLoops = 0; // end of the main turn = end of a pipeline run (interactive sessions keep one server context)
       return [{ ...base, agent: 'director', kind: 'stop', action: 'turn_end', summary: slim.summary ? `Director: ${slim.summary}` : 'Director finished the turn' }];
 
     case 'SessionStart': return [{ ...base, kind: 'session_start', action: 'director', summary: 'Claude session started' }];
