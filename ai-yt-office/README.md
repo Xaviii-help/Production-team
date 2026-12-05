@@ -19,36 +19,49 @@ npm run dev          # server on :3001 + client on :5173
 
 Open **http://localhost:5173**.
 
-- **Demo mode** (toggle in the top bar, or `http://localhost:5173/?demo`): replays a full scripted pipeline. You don't need an API key for it.
-- **Run Pipeline**: type a topic and press ▶. The server runs the real pipeline through `@anthropic-ai/claude-agent-sdk`. You need Claude credentials, either `ANTHROPIC_API_KEY` or an existing `claude` login. Optional env vars: `PIPELINE_MODEL` and `PIPELINE_PERMISSION_MODE` (default `acceptEdits`).
-- **Interactive Claude Code**: run `claude` inside `ai-yt-office/` and say *"make a video about …"*. The project hooks in `.claude/settings.json` animate the office the same way. If the server isn't running, the hooks exit silently and never block Claude.
+- **🎬 Simulate Pipeline**: plays the full 4-agent choreography locally. It makes no API calls and doesn't need the server. `http://localhost:5173/?demo` starts it automatically.
+- **▶ Run Pipeline**: runs the real pipeline through `@anthropic-ai/claude-agent-sdk` for the topic in the top bar. You need Claude credentials, either `ANTHROPIC_API_KEY` or an existing `claude` login. Optional env vars: `PIPELINE_MODEL` and `PIPELINE_PERMISSION_MODE` (default `acceptEdits`).
+- **Interactive Claude Code**: run `claude` inside `ai-yt-office/` and say *"make a video about …"*. The project hooks animate the office the same way. If the server isn't running, the hooks exit silently and never block Claude.
 
 `ffmpeg`/`ffprobe` on PATH let the Editor render a real `draft.mp4` and let QA sample frames. Without them, the Editor writes `render.sh` and marks the render as *pending*.
 
-## The team
+## The office
 
-| Avatar | Subagent | Zone | Output (in `workspace/projects/<slug>/`) |
+| Zone | Agent | Landmarks | Output (in `workspace/projects/<slug>/`) |
 |---|---|---|---|
-| Dana – Director | main session + `yt-pipeline-orchestrator` skill | whiteboard / director desk | `brief.md`, task_plan.md |
-| Pia – Producer | `producer` | Desk 1 | `research.md`, `script.md`, `package.md` |
-| Eddie – Editor | `editor` | Desk 2 | `voiceover.md`, `edl.json`, `graphics/`, `render.sh`, `draft.mp4` |
-| Quinn – QA | `qa-reviewer` | Desk 3 → screening room on ffmpeg/ffprobe/frames | `qa_report.md` (`VERDICT: PASS/FIX`) |
-| Chen – Channel Mgr | `channel-manager` | Desk 4 | `metadata.json`, `upload_checklist.md` (staged *private*, no upload) |
+| 1 · Strategy & Script | **Pia**, Producer (`producer`) | dual monitors, corkboard idea wall with red string, warm desk lamp | `research.md`, `script.md`, `package.md` |
+| 2 · Production & Render | **Eddie**, Editor (`editor`) | stacked curved ultrawide timeline monitors, LED render tower, softbox studio lights | `voiceover.md`, `edl.json`, `graphics/`, `render.sh`, `draft.mp4` |
+| 3 · Screening Room | **Quinn**, QA Reviewer (`qa-reviewer`) | glass room, couch facing a wall screen that glows and pulses while reviewing | `qa_report.md` (`VERDICT: PASS/FIX`) |
+| 4 · Publishing & Analytics | **Chen**, Channel Manager (`channel-manager`) | upload-staging terminal, standing analytics dashboard (CTR / AVD / retention) | `metadata.json`, `upload_checklist.md` (staged *private*, no upload) |
+| War Room | handoff meetings | whiteboard with stages and the `script.md → draft.mp4 → approved → staged` chain | — |
+| Breakroom | idle agents | coffee counter, bar table, vending fridge | — |
+
+Floating labels mark every zone. The **Director** (the main Claude session running the `yt-pipeline-orchestrator` skill) has no body. It speaks through a yellow bubble at the War Room whiteboard.
 
 ### Avatar states
-`IDLE` (breathing, the odd coffee run) · `WALKING` (A* path on a 0.5u nav grid, smoothed by line of sight) · `WORKING` (seated, typing, monitor lights up) · `MEETING` (whiteboard huddle, gesturing) · `QA` (screening room, the big screen plays).
-
-### Event → behaviour map
-| Hook event | Office reaction |
+| State | Where / what |
 |---|---|
-| pipeline started | everyone huddles at the whiteboard; anyone not assigned goes back to their desk after the kickoff |
-| `PreToolUse` Agent/Task (`subagent_type`) | Director briefs at the whiteboard; the assignee walks to their desk |
-| `SubagentStart` | agent sits down: `WORKING` |
-| `PreToolUse` | speech bubble with a tool summary; QA ffmpeg/ffprobe/frame reads → screening room |
-| `SubagentStop` | "Handoff ✅", coffee break, back to desk |
-| result | team celebration at the whiteboard, toast with the result |
+| `IDLE` | breakroom: coffee in hand, shuffles between spots |
+| `WALKING` | following an 8-way A* path on a 0.5u nav grid, smoothed by line of sight and routed around furniture and glass walls |
+| `WORKING` | seated and typing; the desk's screens animate and glow particles rise |
+| `MEETING` | at the War Room table, gesturing and exchanging handoff bubbles |
+| `REVIEWING` | QA on the Screening Room couch, chin on hand, wall screen pulsing |
 
-Click an avatar or a roster chip to open the **inspector**: state, zone, current task, tool usage, recent activity and approximate tokens. The camera follows the selected avatar until you drag it.
+Each avatar has a colour, a role badge on chest and back (P / E / QA / CM), an accessory, a name tag and a CSS2D speech bubble.
+
+### Handoff choreography
+1. The Director assigns work (`Agent`/`Task` tool call or `SubagentStart`). The first agent gets a brief from the whiteboard.
+2. When an agent finishes (`SubagentStop`), it walks to the War Room carrying its artifact (📄 `script.md`, `draft.mp4`, `approved ✅`).
+3. The next assignee walks in from the breakroom. The giver says "Here's script.md 👉", the artifact tag passes over and the receiver says "Got it! On it 👍".
+4. The giver goes to the breakroom (`IDLE`) and the receiver goes to their zone (`WORKING` or `REVIEWING`).
+5. When the pipeline finishes, the whole team cheers at the whiteboard, then heads back to the breakroom.
+
+### HUD
+- Top bar: topic, ▶ Run Pipeline (live), 🎬 Simulate Pipeline, ⏹ Stop, connection pill and FPS meter.
+- Left: pipeline stage tracker and a team roster with live states.
+- **Agent Inspector**: click an avatar or roster chip and it slides out. It shows role, zone, state, active skill, current tool call (live or finished), tool counts, output files, speech history and approximate tokens. `Esc` closes it.
+- Bottom: event feed filterable by agent, plus token and cost counters.
+- Rendering adapts the pixel ratio to hold about 60 FPS.
 
 ## Layout
 ```

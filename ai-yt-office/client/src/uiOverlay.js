@@ -1,28 +1,31 @@
-// HUD: pipeline trigger, connection/demo controls, stage tracker, agent roster + inspector drawer, event/token log.
+// HUD: topic launcher (live + simulate), stage tracker, roster, slide-out Agent Inspector, event/token feed, FPS.
 import { AGENT_DEFS } from './AgentAvatar.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
 const fmt = (n) => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
-const KIND_ICON = { tool_start: '▶', tool_end: '■', agent_start: '🪑', agent_stop: '🤝', narration: '💬', pipeline: '🎬', prompt: '⌨', notification: '🔔', stop: '⏹', session_start: '⚡', usage: 'Σ' };
+const time = (ts) => new Date(ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const KIND_ICON = { tool_start: '▶', tool_end: '■', agent_start: '🪑', agent_stop: '🤝', narration: '💬', pipeline: '🎬', prompt: '⌨', notification: '🔔', stop: '⏹', session_start: '⚡' };
+const DEFAULT_TOPIC = 'Create a 60-second YouTube Short on how WebGPU works';
+const DIRECTOR = { name: 'Director', color: 0xfcc419 };
 
 export class UIOverlay {
-  constructor(root, { onRun, onStop, onDemo, onSelect }) {
+  constructor(root, { onRun, onSimulate, onStop, onSelect }) {
     this.root = root;
-    this.handlers = { onRun, onStop, onDemo, onSelect };
+    this.onSelect = onSelect;
     this.filter = 'all';
     this.selected = null;
-    this.agents = {};
     root.innerHTML = `
       <header class="topbar panel">
         <div class="brand">🎬 <b>AI YouTube Office</b></div>
         <span class="pill" id="conn">offline</span>
         <form id="runForm">
-          <input id="topic" placeholder="Video topic, e.g. Why the Moon is drifting away" autocomplete="off" />
-          <button type="submit" id="runBtn">▶ Run Pipeline</button>
-          <button type="button" id="stopBtn" class="ghost">⏹ Stop</button>
+          <input id="topic" value="${esc(DEFAULT_TOPIC)}" placeholder="${esc(DEFAULT_TOPIC)}" autocomplete="off" aria-label="Video topic" />
+          <button type="submit" id="runBtn" title="Run the real Claude Code pipeline on the server">▶ Run Pipeline</button>
+          <button type="button" id="simBtn" class="sim" title="Play the full 4-agent choreography locally, no API calls">🎬 Simulate Pipeline</button>
+          <button type="button" id="stopBtn" class="ghost">⏹</button>
         </form>
-        <label class="toggle"><input type="checkbox" id="demo" /> Demo mode</label>
+        <span class="fps" id="fps">-- fps</span>
       </header>
 
       <div class="leftcol">
@@ -30,14 +33,15 @@ export class UIOverlay {
         <aside class="roster panel" id="roster"></aside>
       </div>
 
-      <section class="inspector panel hidden" id="inspector"></section>
+      <section class="inspector panel" id="inspector" aria-hidden="true"></section>
 
       <section class="log panel">
         <div class="log-head">
           <b>Event feed</b>
           <select id="filter">
-            <option value="all">all agents</option>
-            ${Object.keys(AGENT_DEFS).map((k) => `<option value="${k}">${AGENT_DEFS[k].name} · ${k}</option>`).join('')}
+            <option value="all">all</option>
+            <option value="director">🎬 Director</option>
+            ${Object.keys(AGENT_DEFS).map((k) => `<option value="${k}">${AGENT_DEFS[k].name} · ${AGENT_DEFS[k].role}</option>`).join('')}
           </select>
           <span class="tokens" id="tokens">tokens in 0 · out 0</span>
         </div>
@@ -46,24 +50,32 @@ export class UIOverlay {
       <div class="toast hidden" id="toast"></div>`;
 
     this.$ = (id) => root.querySelector('#' + id);
-    this.$('runForm').addEventListener('submit', (e) => { e.preventDefault(); const t = this.$('topic').value.trim(); if (t) onRun(t); });
+    const topic = () => this.$('topic').value.trim() || DEFAULT_TOPIC;
+    this.$('runForm').addEventListener('submit', (e) => { e.preventDefault(); onRun(topic()); });
+    this.$('simBtn').addEventListener('click', () => onSimulate(topic()));
     this.$('stopBtn').addEventListener('click', () => onStop());
-    this.$('demo').addEventListener('change', (e) => onDemo(e.target.checked, this.$('topic').value.trim()));
     this.$('filter').addEventListener('change', (e) => { this.filter = e.target.value; this.renderFilter(); });
+    addEventListener('keydown', (e) => { if (e.key === 'Escape') onSelect(null); });
     this.renderStages({ active: 'none', status: 'idle', stages: [] });
   }
 
   setConnection(status) {
     const el = this.$('conn');
-    el.textContent = { live: '● live', demo: '● demo', offline: '○ offline', connecting: '◌ connecting' }[status] || status;
+    el.textContent = { live: '● live', demo: '● simulating', offline: '○ server offline', connecting: '◌ connecting' }[status] || status;
     el.dataset.status = status;
-    this.$('demo').checked = status === 'demo';
   }
 
   setRunning(running, topic) {
     this.$('runBtn').disabled = running;
+    this.$('simBtn').disabled = running;
     this.$('runBtn').textContent = running ? '⏳ Running…' : '▶ Run Pipeline';
     if (topic) this.$('topic').value = topic;
+  }
+
+  setFps(fps) {
+    const el = this.$('fps');
+    el.textContent = `${Math.round(fps)} fps`;
+    el.dataset.level = fps >= 55 ? 'good' : fps >= 35 ? 'ok' : 'bad';
   }
 
   toast(msg, ms = 4000) {
@@ -74,44 +86,54 @@ export class UIOverlay {
 
   renderStages(board) {
     const names = board.stages?.length ? board.stages : ['Research', 'Script & Package', 'Production', 'QA', 'Publish Staging'].map((name) => ({ name, done: false }));
-    const firstOpen = names.findIndex((s) => !s.done);
+    const cur = board.active !== 'none' ? names.findIndex((s) => !s.done) : -1;
     this.$('stages').innerHTML = `
       <div class="muted">project</div><div class="proj">${esc(board.active)}</div>
       <div class="muted">status: <b>${esc(board.status)}</b></div>
-      <ul>${names.map((s, k) => `<li class="${s.done ? 'done' : k === firstOpen && board.active !== 'none' ? 'current' : ''}">${s.done ? '✔' : k === firstOpen && board.active !== 'none' ? '◉' : '○'} ${esc(s.name)}</li>`).join('')}</ul>`;
+      <ul>${names.map((s, k) => `<li class="${s.done ? 'done' : k === cur ? 'current' : ''}">${s.done ? '✔' : k === cur ? '◉' : '○'} ${esc(s.name)}</li>`).join('')}</ul>`;
   }
 
   renderRoster(agents) {
-    this.agents = agents;
     this.$('roster').innerHTML = Object.values(agents).map((a) => `
       <button class="chip ${this.selected === a.key ? 'sel' : ''}" data-key="${a.key}">
-        <span class="dot" style="background:${hex(a.def.color)}"></span>
+        <span class="badge" style="background:${hex(a.def.color)}">${a.def.badge}</span>
         <span><b>${a.def.name}</b><small>${esc(a.def.role)}</small></span>
         <em data-state="${a.state}">${a.state}</em>
       </button>`).join('');
-    this.$('roster').querySelectorAll('.chip').forEach((b) => b.addEventListener('click', () => this.handlers.onSelect(b.dataset.key)));
+    this.$('roster').querySelectorAll('.chip').forEach((b) => b.addEventListener('click', () => this.onSelect(b.dataset.key === this.selected ? null : b.dataset.key)));
   }
 
   renderInspector(agent) {
     const el = this.$('inspector');
-    if (!agent) { el.classList.add('hidden'); this.selected = null; return; }
+    if (!agent) { el.classList.remove('open'); el.setAttribute('aria-hidden', 'true'); this.selected = null; return; }
     this.selected = agent.key;
-    el.classList.remove('hidden');
+    el.classList.add('open');
+    el.setAttribute('aria-hidden', 'false');
     const tools = Object.entries(agent.toolCounts).sort((a, b) => b[1] - a[1]);
+    const ct = agent.currentTool;
+    const files = [...agent.files];
     el.innerHTML = `
-      <div class="insp-head" style="border-color:${hex(agent.def.color)}">
-        <div><b>${agent.def.name}</b> <small>${esc(agent.key)}</small><div class="muted">${esc(agent.def.role)}</div></div>
-        <button class="ghost" id="closeInsp">✕</button>
+      <div class="insp-head" style="--c:${hex(agent.def.color)}">
+        <span class="badge big" style="background:${hex(agent.def.color)}">${agent.def.badge}</span>
+        <div><b>${agent.def.name}</b> · ${esc(agent.def.role)}<div class="muted">${esc(agent.def.zone)}</div></div>
+        <button class="ghost close" id="closeInsp" aria-label="Close">✕</button>
       </div>
       <div class="kv"><span>State</span><b data-state="${agent.state}">${agent.state}</b></div>
-      <div class="kv"><span>Zone</span><b>${esc(agent.zone)}</b></div>
-      <div class="kv"><span>Current task</span><b>${esc(agent.currentTask)}</b></div>
+      <div class="kv"><span>Active skill</span><b class="mono">${esc(agent.activeSkill)}</b></div>
+      <div class="kv"><span>Doing</span><b>${esc(agent.currentTask)}</b></div>
       <div class="kv"><span>Tokens (approx)</span><b>${fmt(agent.tokens)}</b></div>
-      <div class="muted sec">Tool usage</div>
-      <div class="tools">${tools.length ? tools.map(([t, n]) => `<span class="tool">${esc(t)} <b>${n}</b></span>`).join('') : '<span class="muted">none yet</span>'}</div>
-      <div class="muted sec">Recent activity</div>
-      <ol class="recent">${agent.recent.slice(0, 12).map((e) => `<li><time>${new Date(e.ts).toLocaleTimeString()}</time> ${KIND_ICON[e.kind] || '·'} ${esc(e.summary)}</li>`).join('') || '<li class="muted">quiet so far</li>'}</ol>`;
-    el.querySelector('#closeInsp').addEventListener('click', () => this.handlers.onSelect(null));
+
+      <div class="sec">Current tool call</div>
+      ${ct ? `<div class="toolcall ${ct.done ? 'done' : 'live'}"><span class="mono">${esc(ct.tool)}</span> ${esc(ct.summary)}<small>${ct.done ? 'finished' : 'running'} · ${time(ct.ts)}</small></div>`
+        : '<div class="muted">No tool calls yet</div>'}
+      <div class="tools">${tools.map(([t, n]) => `<span class="tool">${esc(t)} <b>${n}</b></span>`).join('')}</div>
+
+      <div class="sec">Output files</div>
+      <ul class="files">${files.length ? files.map((f) => `<li class="mono" title="${esc(f)}">📄 ${esc(f.replace(/^.*workspace\/projects\//, ''))}</li>`).join('') : '<li class="muted">Nothing written yet</li>'}</ul>
+
+      <div class="sec">Speech history</div>
+      <ol class="speech">${agent.speech.slice(0, 14).map((s) => `<li><time>${time(s.ts)}</time> ${esc(s.text)}</li>`).join('') || '<li class="muted">Quiet so far</li>'}</ol>`;
+    el.querySelector('#closeInsp').addEventListener('click', () => this.onSelect(null));
   }
 
   setTokens(tokens, cost) {
@@ -120,18 +142,16 @@ export class UIOverlay {
 
   logEvent(e) {
     if (e.kind === 'usage' || e.kind === 'board' || e.kind === 'hello') return;
+    const def = AGENT_DEFS[e.agent] || DIRECTOR;
+    const who = AGENT_DEFS[e.agent] ? e.agent : 'director';
     const li = document.createElement('li');
-    const def = AGENT_DEFS[e.agent] || AGENT_DEFS.director;
-    li.dataset.agent = e.agent || 'director';
+    li.dataset.agent = who;
     li.className = `k-${e.kind}${e.error ? ' err' : ''}`;
-    li.innerHTML = `<time>${new Date(e.ts || Date.now()).toLocaleTimeString()}</time>
-      <span class="dot" style="background:${hex(def.color)}"></span>
-      <b>${def.name}</b> <span class="icon">${KIND_ICON[e.kind] || '·'}</span> ${esc(e.summary)}
-      ${e.source && e.source !== 'hook' ? `<small class="src">${e.source}</small>` : ''}`;
-    if (this.filter !== 'all' && li.dataset.agent !== this.filter) li.style.display = 'none';
+    li.innerHTML = `<time>${time(e.ts)}</time><span class="dot" style="background:${hex(def.color)}"></span><b>${def.name}</b> <span class="icon">${KIND_ICON[e.kind] || '·'}</span> ${esc(e.summary)}${e.source && e.source !== 'hook' ? ` <small class="src">${e.source}</small>` : ''}`;
+    if (this.filter !== 'all' && who !== this.filter) li.style.display = 'none';
     const list = this.$('events');
     list.prepend(li);
-    while (list.children.length > 200) list.lastChild.remove();
+    while (list.children.length > 250) list.lastChild.remove();
   }
 
   renderFilter() {

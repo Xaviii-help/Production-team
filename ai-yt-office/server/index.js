@@ -46,6 +46,7 @@ wss.on('connection', (ws) => {
 });
 
 // ───────────────────────────── hook normalization ─────────────────────────────
+const relPath = (f) => { const r = path.relative(PROJECT_ROOT, path.resolve(PROJECT_ROOT, String(f))); return r.startsWith('..') ? String(f) : r; };
 const toDesk = (t) => (t && DESKS.includes(t) ? t : 'director');
 const base = (p) => (p ? path.basename(String(p)) : '');
 const clip = (s, n = 70) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -83,6 +84,8 @@ function normalizeHook(event, p) {
     case 'UserPromptSubmit': return { ...common, kind: 'prompt', summary: clip(p.prompt, 120) };
     case 'PreToolUse': {
       const out = { ...common, kind: 'tool_start', agent, tool: p.tool_name, toolUseId: p.tool_use_id, summary: summarizeTool(p.tool_name, p.tool_input), zone: zoneHint(agent, p.tool_name, p.tool_input) };
+      if (p.tool_input?.file_path) out.file = relPath(p.tool_input.file_path);
+      if (p.tool_name === 'Skill') out.skill = p.tool_input?.skill || p.tool_input?.name;
       if ((p.tool_name === 'Task' || p.tool_name === 'Agent') && p.tool_input?.subagent_type) out.target = toDesk(p.tool_input.subagent_type);
       return out;
     }
