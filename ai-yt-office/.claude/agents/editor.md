@@ -16,6 +16,7 @@ Start with a `[STATUS]:` line (office-status-narration).
 3. **Fix pass** (when the Director sends you back): only the `[editor]` lines in `qa_report.md`, one re-render, list each fix with its timestamp.
 
 ## Rules
+- Run the skill scripts from the project root exactly as written above: `node .claude/skills/...` with forward slashes, no `cd`, no absolute paths. Other spellings are blocked in headless runs.
 - Never change `vo` wording — that's the Producer's.
 - No ffmpeg missing workarounds: if the renderer errors twice, stop and report the error line.
 - Final message: one `[STATUS]:` line (duration · beats · audio mode), then ≤ 3 lines.

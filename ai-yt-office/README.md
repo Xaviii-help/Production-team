@@ -252,5 +252,20 @@ The pipeline deliberately stops at a **private, staged** `upload_package/`. To l
 
 `npm run test:hook` sends a fake hook event through the real hook script, so you can check that the bridge works.
 
+## Troubleshooting
+
+Run the checkup. It's read-only, makes no Claude calls, and gives one screen you can paste when asking for help:
+
+```bash
+npm run doctor
+```
+
+| Symptom | Likely cause → fix |
+|---|---|
+| Stage tracker stops at **Render Draft**, never reaches QA | No `draft.mp4` was made. Check the doctor's **"ffmpeg as seen by the SERVER"** line: if it's ❌, you installed ffmpeg after opening that terminal. Close it, open a new terminal and restart `npm run server`. Look in the event feed for a red `✗ Blocked:` or `✗ ERROR …` line from Eddie. |
+| `⚠ .render/ temp folder exists` | a render started but crashed, timed out or was stopped; the last `ERROR` line in the feed says why |
+| `Blocked command (not on the allowed list)` | Claude wrote the command differently from the allowed one. The agents are told to use `node .claude/skills/...` with forward slashes from the project root; Windows backslash spellings are allowed too. |
+| `EADDRINUSE :3001` | a server is already running; see the message it prints |
+
 ## Safety
 CLI runs use `--permission-mode acceptEdits` and an explicit `--allowedTools` list. In headless mode, anything not on the list is refused automatically, never prompted. The prompt goes in on stdin, so the topic text never touches a shell. SDK runs use `acceptEdits` plus a `canUseTool` gate. File and web tools are allowed. Bash is allowed only when **every** segment of the command starts with a safe media or inspection command (`ffmpeg`, `ffprobe`, `mkdir`, `ls`, `cat`, `render.sh`, the three skill scripts, …). Command substitution, `rm`, `sudo`, `curl` and `wget` are denied. Nothing is uploaded to YouTube: the Channel Manager only stages metadata.

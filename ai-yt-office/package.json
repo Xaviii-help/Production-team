@@ -11,7 +11,8 @@
     "build": "npm --prefix client run build",
     "start": "npm run build && npm --prefix server start",
     "test:hook": "echo '{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"workspace/projects/demo/script.md\"},\"agent_type\":\"producer\"}' | node .claude/hooks/office-broadcast.mjs",
-    "sample": "node scripts/sample.mjs"
+    "sample": "node scripts/sample.mjs",
+    "doctor": "node scripts/doctor.mjs"
   },
   "devDependencies": {
     "concurrently": "^10.1.0"

@@ -11,7 +11,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { toSlim, mapHook, createMapperContext, deskOf, statusLine, qaScoreOf, DEFAULT_STAGES, ROOT_AGENT, DESKS } from '../shared/hookMapper.js';
@@ -133,6 +133,19 @@ function makeStreamHandler(source) {
   return (m) => {
     if (m.type === 'system' && m.subtype === 'init') {
       emit({ kind: 'pipeline', status: 'init', source, summary: `Model ${m.model} · ${m.agents?.length ?? 0} agents · ${m.skills?.length ?? 0} skills` });
+    } else if (m.type === 'user') {
+      // tool results: show failures (permission refusals, ERROR lines from the skill scripts) in the feed
+      const desk = m.parent_tool_use_id ? taskAgents.get(m.parent_tool_use_id) || 'director' : 'director';
+      for (const block of Array.isArray(m.message?.content) ? m.message.content : []) {
+        if (block.type !== 'tool_result') continue;
+        const text = (Array.isArray(block.content) ? block.content.map((c) => c.text || '').join(' ') : String(block.content || '')).trim();
+        const scriptError = /^(ERROR|FAIL)\b/m.test(text);
+        if (block.is_error || scriptError) {
+          const blocked = /permission|not allowed|denied|requires approval/i.test(text);
+          emit({ kind: 'tool_end', source, agent: desk, error: true, action: 'tool_done',
+            summary: `✗ ${blocked ? 'Blocked: ' : ''}${clip((text.match(/^(ERROR|FAIL).*$/m) || [text])[0], 150)}` });
+        }
+      }
     } else if (m.type === 'assistant') {
       const desk = m.parent_tool_use_id ? taskAgents.get(m.parent_tool_use_id) || 'director' : 'director';
       for (const block of m.message?.content || []) {
@@ -152,6 +165,10 @@ function makeStreamHandler(source) {
     } else if (m.type === 'result' && run) {
       run.cost = m.total_cost_usd || 0;
       run.gotResult = true;
+      for (const d of (m.permission_denials || []).slice(0, 5)) {
+        emit({ kind: 'notification', source, agent: 'director', error: true,
+          summary: `Blocked command (not on the allowed list): ${d.tool_name} ${clip(d.tool_input?.command || d.tool_input?.file_path || '', 110)}` });
+      }
       emit({ kind: 'pipeline', source, status: m.subtype === 'success' && !m.is_error ? 'done' : 'error', cost: run.cost, tokens: run.tokens, project: readBoard().active,
         summary: m.subtype === 'success' ? clip(m.result, 300) : `Pipeline ended: ${m.subtype}` });
     }
@@ -176,6 +193,10 @@ const CLI_ALLOWED_TOOLS = [
   'Bash(node .claude/skills/yt-script-and-package/scripts/validate_edl.mjs:*)',
   'Bash(node .claude/skills/yt-video-production/scripts/render_ffmpeg.mjs:*)',
   'Bash(node .claude/skills/yt-qa-screening/scripts/qa_scan.mjs:*)',
+  // Windows: Claude sometimes writes the same paths with backslashes
+  'Bash(node .claude\\skills\\yt-script-and-package\\scripts\\validate_edl.mjs:*)',
+  'Bash(node .claude\\skills\\yt-video-production\\scripts\\render_ffmpeg.mjs:*)',
+  'Bash(node .claude\\skills\\yt-qa-screening\\scripts\\qa_scan.mjs:*)',
 ];
 // Windows needs a shell to run claude.cmd; quote every arg ourselves (user text never goes on the command line).
 const winQuote = (a) => (/[\s"()*&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
@@ -229,7 +250,7 @@ function runPipelineCLI(topic, notes) {
 
 // ── Runner 2: Claude Agent SDK (in-process) ──
 const SDK_ALLOWED_TOOLS = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Task', 'Agent', 'Skill', 'TodoWrite'];
-const BASH_SAFE = /^(node\s+\.claude\/skills\/yt-[a-z-]+\/scripts\/(validate_edl|render_ffmpeg|qa_scan)\.mjs|ffmpeg|ffprobe|mkdir|ls|cat|head|tail|wc|du|echo|printf|date|test|\[|true|which|command -v|cd|espeak-ng|espeak|say|bash\s+(\S*\/)?render\.sh|sh\s+(\S*\/)?render\.sh|chmod\s+\+x\s+(\S*\/)?render\.sh|\.\/render\.sh)(\s|$)/;
+const BASH_SAFE = /^(node\s+\.claude[\\/]skills[\\/]yt-[a-z-]+[\\/]scripts[\\/](validate_edl|render_ffmpeg|qa_scan)\.mjs|ffmpeg|ffprobe|mkdir|ls|cat|head|tail|wc|du|echo|printf|date|test|\[|true|which|command -v|cd|espeak-ng|espeak|say|bash\s+(\S*\/)?render\.sh|sh\s+(\S*\/)?render\.sh|chmod\s+\+x\s+(\S*\/)?render\.sh|\.\/render\.sh)(\s|$)/;
 const bashAllowed = (cmd) => {
   if (/[`]|\$\(/.test(cmd)) return false;
   const parts = cmd.split(/\|\||&&|[;|\n]/).map((x) => x.trim()).filter(Boolean);
@@ -370,7 +391,22 @@ function onListenError(err) {
 server.on('error', onListenError);
 wss.on('error', () => {}); // the same listen error is re-emitted here; handled above
 
+function checkTools() {
+  const which = (bin) => {
+    const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', [bin], { encoding: 'utf8' });
+    return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() : null;
+  };
+  const ffmpeg = which('ffmpeg'), claude = which(CLAUDE_BIN);
+  console.log(`   ffmpeg: ${ffmpeg || '❌ NOT FOUND — the Editor cannot render. Install it, open a NEW terminal, restart the server.'}`);
+  console.log(`   claude: ${claude || '❌ NOT FOUND — Run Pipeline will fail. Install Claude Code or set CLAUDE_BIN.'}`);
+  return { ffmpeg, claude };
+}
+const TOOLS = { ffmpeg: null, claude: null };
+app.get('/api/doctor', (_req, res) => res.json({ ...TOOLS, platform: process.platform, node: process.version, cwd: PROJECT_ROOT, board: readBoard(), pipeline: pipelineState(),
+  recentErrors: history.filter((e) => e.error || e.status === 'error').slice(-15).map((e) => ({ ts: e.ts, agent: e.agent, summary: e.summary })) }));
+
 server.listen(PORT, () => {
+  Object.assign(TOOLS, checkTools());
   console.log(`🏢 AI YT Office bridge on http://localhost:${PORT}  (WS ws://localhost:${PORT}/ws)`);
   console.log(`   hooks → POST /api/hook-event   ·   UI runs → POST /api/run-pipeline (${CLAUDE_BIN} -p)`);
 });

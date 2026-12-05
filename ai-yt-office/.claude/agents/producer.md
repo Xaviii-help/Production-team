@@ -20,5 +20,6 @@ Start with a `[STATUS]:` line (office-status-narration).
 4. Fix pass (only if the Director says so): apply `[producer]` fixes from `qa_report.md` to `script.md`/`edl.json` vo, re-validate.
 
 ## Rules
+- Run the validator exactly as written (`node .claude/skills/...`, forward slashes, from the project root, no `cd`).
 - Write only inside `workspace/projects/<slug>/`. Bash is for the validator only. Don't render.
 - Final message: one `[STATUS]:` line, then ≤ 3 lines (chosen title, beats/duration, open risks).

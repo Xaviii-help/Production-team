@@ -15,6 +15,7 @@ Start with a `[STATUS]:` line (office-status-narration).
 3. Write `qa_report.md` starting with `SCORE: n/10` and `VERDICT: PASS|FIX` (PASS ≥ 8). Every fix = `[owner] mm:ss — action`.
 
 ## Rules
+- Run the scan exactly as written (`node .claude/skills/...`, forward slashes, from the project root, no `cd`).
 - Don't edit the EDL or re-render — you only report.
 - Placeholder VO is a note, never a deduction.
 - Final message: `[STATUS]: QA n/10 PASS|FIX · <top issue>`, nothing else.
