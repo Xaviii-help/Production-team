@@ -20,6 +20,7 @@ const ff = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' });
 if (ff.error || ff.status !== 0) { console.log('ffmpeg not found on PATH. Install it (Windows: winget install ffmpeg), open a new terminal, and retry.'); process.exit(1); }
 
 run('Producer: validate edl.json', 'yt-script-and-package/scripts/validate_edl.mjs', path.join(dir, 'edl.json'));
+console.log('\n(Rendering takes about 20 s to 3 min depending on your PC; progress lines appear below.)');
 run('Editor: render draft.mp4', 'yt-video-production/scripts/render_ffmpeg.mjs', dir);
 run('QA: scan draft.mp4', 'yt-qa-screening/scripts/qa_scan.mjs', dir);
 console.log(`\n✅ Open ${path.join(dir, 'draft.mp4')}\n   QA sheets: ${path.join(dir, 'qa')}`);

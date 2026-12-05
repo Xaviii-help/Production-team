@@ -69,8 +69,13 @@ const drawtext = (text, o = {}) => {
   if (o.shadow) parts.push(`shadowcolor=black@0.6`, `shadowx=${Math.max(2, o.size / 20 | 0)}`, `shadowy=${Math.max(2, o.size / 20 | 0)}`);
   return `drawtext=${parts.join(':')}`;
 };
+// Progress goes to stderr so stdout stays the short OK/WARN summary agents read.
+const T0 = Date.now();
+const progress = (msg) => process.stderr.write(`  [${((Date.now() - T0) / 1000).toFixed(0).padStart(3)}s] ${msg}\n`);
+const FF_TIMEOUT = Number(process.env.RENDER_STEP_TIMEOUT_MS || 10 * 60 * 1000);
 function ff(argv, label) {
-  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...argv], { cwd: tmp, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...argv], { cwd: tmp, encoding: 'utf8', maxBuffer: 64 << 20, timeout: FF_TIMEOUT });
+  if (r.error?.code === 'ETIMEDOUT') { console.log(`ERROR ffmpeg timed out after ${FF_TIMEOUT / 1000}s at ${label} (set RENDER_STEP_TIMEOUT_MS to allow longer)`); process.exit(1); }
   if (r.status !== 0) { console.log(`ERROR ffmpeg failed at ${label}:\n${(r.stderr || '').trim().split('\n').slice(-6).join('\n')}`); process.exit(1); }
 }
 
@@ -128,6 +133,7 @@ beats.forEach((b, i) => {
   if (b.role === 'hook' && i === 0) f.push(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.85:t=fill:enable='lt(t\\,0.07)'`); // pattern-interrupt flash
   if (b.caption) f.push(drawtext(wrap(b.caption, CAP, 0.86), { size: CAP, y: `h*${CAP_Y}`, box: true }));
   const seg = `seg_${String(i).padStart(3, '0')}.mp4`;
+  progress(`video ${i + 1}/${beats.length}  ${b.id} ${v.type} ${d.toFixed(1)}s`);
   ff(['-f', 'lavfi', '-i', `color=c=${hex(bg)}:s=${W}x${H}:r=${FPS}:d=${d.toFixed(3)}`, '-vf', f.join(','),
     '-c:v', 'libx264', '-preset', PREVIEW ? 'ultrafast' : 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', String(FPS), seg], `beat ${b.id}`);
   list.push(`file '${seg}'`);
@@ -147,6 +153,7 @@ const ov = [];
   if (l.subtitle) ov.push(drawtext(l.subtitle, { left: true, size: Math.round(MID * 0.5), x: `w*0.04-${slide}`, y: `h*${(y0 + (SHORT ? 0.045 : 0.08)).toFixed(3)}`, color: '#ced4da', enable: en }));
 });
 if (SHORT && TOTAL > 0) ov.push(`drawbox=x=0:y=ih-ih*0.006:w=iw*t/${TOTAL.toFixed(2)}:h=ih*0.006:color=${hex(PAL.accent)}:t=fill`);
+progress('joining beats + lower-thirds/progress bar');
 if (ov.length) ff(['-i', 'video_raw.mp4', '-vf', ov.join(','), '-c:v', 'libx264', '-preset', PREVIEW ? 'ultrafast' : 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', 'video.mp4'], 'overlays');
 else fs.copyFileSync(path.join(tmp, 'video_raw.mp4'), path.join(tmp, 'video.mp4'));
 
@@ -155,14 +162,15 @@ function tts(text, outWav) {
   const tf = path.join(tmp, `vo_${path.basename(outWav, '.wav')}.txt`);
   fs.writeFileSync(tf, text);
   const wpm = String(edl.wpm || (SHORT ? 165 : 150));
-  if (has('espeak-ng') || has('espeak')) return spawnSync(has('espeak-ng') ? 'espeak-ng' : 'espeak', ['-s', wpm, '-w', outWav, '-f', tf]).status === 0 && 'espeak';
+  if (has('espeak-ng') || has('espeak')) return spawnSync(has('espeak-ng') ? 'espeak-ng' : 'espeak', ['-s', wpm, '-w', outWav, '-f', tf], { timeout: 45000 }).status === 0 && 'espeak';
   if (process.platform === 'darwin' && has('say')) {
     const aiff = outWav.replace(/\.wav$/, '.aiff');
-    return spawnSync('say', ['-r', wpm, '-o', aiff, '-f', tf]).status === 0 && spawnSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', aiff, outWav]).status === 0 && 'say';
+    return spawnSync('say', ['-r', wpm, '-o', aiff, '-f', tf], { timeout: 45000 }).status === 0 && spawnSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', aiff, outWav]).status === 0 && 'say';
   }
   if (process.platform === 'win32') {
     const ps = `Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('${outWav.replace(/'/g, "''")}'); $s.Speak([IO.File]::ReadAllText('${tf.replace(/'/g, "''")}')); $s.Dispose()`;
-    return spawnSync('powershell', ['-NoProfile', '-Command', ps]).status === 0 && 'sapi';
+    // time-limited: a stuck PowerShell/SAPI call must not freeze the render (falls back to the placeholder tone)
+    return spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 45000, stdio: 'ignore' }).status === 0 && 'sapi';
   }
   return false;
 }
@@ -180,6 +188,7 @@ if (!realVo) beats.forEach((b, i) => {
   const out = `a_${String(i).padStart(3, '0')}.wav`;
   const words = (b.vo || '').trim() ? b.vo.trim().split(/\s+/).length : 0;
   let src = null;
+  progress(`voice ${i + 1}/${beats.length}  ${b.id}${words ? '' : ' (silent)'}`);
   if (words && TTS !== 'none') {
     const eng = tts(b.vo, path.join(tmp, `raw_${i}.wav`));
     if (eng) { src = `raw_${i}.wav`; audioMode = 'tts'; ttsEngine = eng; }
@@ -202,6 +211,7 @@ fs.writeFileSync(path.join(tmp, 'alist.txt'), alist.join('\n'));
 ff(['-f', 'concat', '-safe', '0', '-i', 'alist.txt', '-c:a', 'pcm_s16le', 'audio.wav'], 'audio concat');
 
 // ── 4. mux ──
+progress('mixing audio + video → ' + OUT);
 const outPath = path.resolve(projectDir, OUT);
 ff(['-i', 'video.mp4', '-i', 'audio.wav', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', outPath], 'mux');
 
