@@ -91,10 +91,17 @@
         "source": "github",
         "repo": "Jakeschincariol/youtube-agent-skill"
       }
+    },
+    "remotion": {
+      "source": {
+        "source": "github",
+        "repo": "remotion-dev/claude-code-plugin"
+      }
     }
   },
   "enabledPlugins": {
     "superpowers@superpowers-marketplace": true,
-    "youtube-agent@youtube-agent-skill": true
+    "youtube-agent@youtube-agent-skill": true,
+    "remotion@remotion": true
   }
 }

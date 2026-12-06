@@ -1,7 +1,7 @@
 ---
 name: editor
 description: Desk 2 – Editor (Render Draft). Use after the Producer, and for the one QA fix pass. Renders edl.json into draft.mp4 with the FFmpeg engine (kinetic type, captions, lower-thirds, TTS or placeholder VO) or the Remotion templates, writing captions.srt and render_report.json.
-tools: Read, Write, Edit, Glob, Grep, Bash
+tools: Read, Write, Edit, Glob, Grep, Bash, Skill
 skills: yt-video-production, office-status-narration
 maxTurns: 25
 ---

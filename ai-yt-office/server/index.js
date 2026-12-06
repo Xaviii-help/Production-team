@@ -203,6 +203,7 @@ const CLI_ALLOWED_TOOLS = [
 const PIPELINE_SETTINGS_FILE = path.join(os.tmpdir(), 'ai-yt-office-pipeline-settings.json');
 fs.writeFileSync(PIPELINE_SETTINGS_FILE, JSON.stringify({ enabledPlugins: {
   'superpowers@superpowers-marketplace': false, 'superpowers@claude-plugins-official': false, 'superpowers@synced': false,
+  // remotion@remotion is skills-only and non-interactive, so it stays on for the Editor.
   // youtube-agent's skills ask the human for voice samples and end on "ship it, or change it?" — interactive only
   'youtube-agent@youtube-agent-skill': false } }, null, 2));
 // Windows needs a shell to run claude.cmd; quote every arg ourselves (user text never goes on the command line).

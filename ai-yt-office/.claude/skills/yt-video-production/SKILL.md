@@ -28,6 +28,7 @@ node .claude/skills/yt-video-production/scripts/render_ffmpeg.mjs workspace/proj
 
 ## 4. Remotion (optional upgrade — needs Node + Chrome headless download)
 Template: `.claude/skills/yt-video-production/remotion-template/` (AnimatedCaptions, KineticText, LowerThird, `calculateMetadata` from the EDL). Only use when the user asks for Remotion or FFmpeg output isn't enough. Steps: `reference/remotion.md`.
+The project enables the official **Remotion plugin** (`remotion@remotion`). When you take the Remotion route, first invoke the `remotion:remotion-best-practices` skill (and `remotion:remotion-captions` / `remotion:remotion-render` as needed). If those skills aren't available, carry on with `reference/remotion.md`. FFmpeg stays the default engine.
 
 ## 5. Fix pass (when the Director sends QA back)
 1. Read `qa_report.md` → only the `FIX` lines owned by `editor`.
