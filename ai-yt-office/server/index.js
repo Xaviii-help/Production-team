@@ -10,6 +10,7 @@ import cors from 'cors';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -198,6 +199,10 @@ const CLI_ALLOWED_TOOLS = [
   'Bash(node .claude\\skills\\yt-video-production\\scripts\\render_ffmpeg.mjs:*)',
   'Bash(node .claude\\skills\\yt-qa-screening\\scripts\\qa_scan.mjs:*)',
 ];
+// Settings overlay for headless runs, passed as a file path (JSON on a Windows command line is fragile).
+const PIPELINE_SETTINGS_FILE = path.join(os.tmpdir(), 'ai-yt-office-pipeline-settings.json');
+fs.writeFileSync(PIPELINE_SETTINGS_FILE, JSON.stringify({ enabledPlugins: {
+  'superpowers@superpowers-marketplace': false, 'superpowers@claude-plugins-official': false, 'superpowers@synced': false } }, null, 2));
 // Windows needs a shell to run claude.cmd; quote every arg ourselves (user text never goes on the command line).
 const winQuote = (a) => (/[\s"()*&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
 
@@ -208,6 +213,9 @@ function runPipelineCLI(topic, notes) {
   // Run the main thread as the Director agent (.claude/agents/director.md); its hook events map to agent_id "director".
   if (process.env.PIPELINE_AGENT !== '') args.push('--agent', process.env.PIPELINE_AGENT || 'director');
   if (process.env.PIPELINE_MODEL) args.push('--model', process.env.PIPELINE_MODEL);
+  // superpowers (enabled for interactive work in .claude/settings.json) makes the main session brainstorm with a
+  // human before acting; nobody answers in a headless run, so switch it off here unless PIPELINE_SUPERPOWERS=on.
+  if (process.env.PIPELINE_SUPERPOWERS !== 'on') args.push('--settings', PIPELINE_SETTINGS_FILE);
   if (process.env.PIPELINE_MAX_TURNS) args.push('--max-turns', process.env.PIPELINE_MAX_TURNS);
   const isWin = process.platform === 'win32';
 
