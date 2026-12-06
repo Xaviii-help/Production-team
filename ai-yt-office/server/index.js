@@ -202,7 +202,9 @@ const CLI_ALLOWED_TOOLS = [
 // Settings overlay for headless runs, passed as a file path (JSON on a Windows command line is fragile).
 const PIPELINE_SETTINGS_FILE = path.join(os.tmpdir(), 'ai-yt-office-pipeline-settings.json');
 fs.writeFileSync(PIPELINE_SETTINGS_FILE, JSON.stringify({ enabledPlugins: {
-  'superpowers@superpowers-marketplace': false, 'superpowers@claude-plugins-official': false, 'superpowers@synced': false } }, null, 2));
+  'superpowers@superpowers-marketplace': false, 'superpowers@claude-plugins-official': false, 'superpowers@synced': false,
+  // youtube-agent's skills ask the human for voice samples and end on "ship it, or change it?" — interactive only
+  'youtube-agent@youtube-agent-skill': false } }, null, 2));
 // Windows needs a shell to run claude.cmd; quote every arg ourselves (user text never goes on the command line).
 const winQuote = (a) => (/[\s"()*&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
 
@@ -213,8 +215,8 @@ function runPipelineCLI(topic, notes) {
   // Run the main thread as the Director agent (.claude/agents/director.md); its hook events map to agent_id "director".
   if (process.env.PIPELINE_AGENT !== '') args.push('--agent', process.env.PIPELINE_AGENT || 'director');
   if (process.env.PIPELINE_MODEL) args.push('--model', process.env.PIPELINE_MODEL);
-  // superpowers (enabled for interactive work in .claude/settings.json) makes the main session brainstorm with a
-  // human before acting; nobody answers in a headless run, so switch it off here unless PIPELINE_SUPERPOWERS=on.
+  // Interactive plugins (superpowers, youtube-agent; enabled in .claude/settings.json) expect a human to answer;
+  // nobody does in a headless run, so switch them off here unless PIPELINE_SUPERPOWERS=on.
   if (process.env.PIPELINE_SUPERPOWERS !== 'on') args.push('--settings', PIPELINE_SETTINGS_FILE);
   if (process.env.PIPELINE_MAX_TURNS) args.push('--max-turns', process.env.PIPELINE_MAX_TURNS);
   const isWin = process.platform === 'win32';
